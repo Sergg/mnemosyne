@@ -76,6 +76,8 @@ def seals(monkeypatch):
 
     calls = []
     monkeypatch.setattr(records, "seal_later", lambda app, sid, reason: calls.append((sid, reason)))
+    # replace seals its unpublish step directly, in order (publishing.replace).
+    monkeypatch.setattr(records, "seal", lambda app, sid, reason: calls.append((sid, reason)))
     return calls
 
 
@@ -673,6 +675,7 @@ class FakeHost:
             self.blobs.clear()
             self.manifest = None
             self.room = None
+            self.token, self.version = None, 0  # the id is free again: a new publication's token
             return httpx.Response(204)
         return httpx.Response(404)
 
@@ -800,6 +803,52 @@ def test_team_servers_publish_only_when_allowed(team, seals):
     # An admin sees the link.
     admin = client.get(f"/api/sessions/{s.id}/publication", headers=people["Admin"][1]).json()
     assert admin["url"] == pub["url"]
+
+
+def _as(ctx, user):
+    return access.current.set(access.Principal(user.id, user.name, user.role))
+
+
+def test_a_dedicated_server_refuses_even_its_admin_with_the_switch_off(team):
+    """I1: team mode without an owner keeps today's rule for everyone."""
+    client, ctx, people = team
+    admin, admin_auth = people["Admin"]
+    reset = _as(ctx, admin)
+    try:
+        s = _meeting(ctx)
+    finally:
+        access.current.reset(reset)
+    assert not ctx.settings.team_owner_id
+    r = client.put(f"/api/sessions/{s.id}/publication", json={}, headers=admin_auth)
+    assert r.status_code == 403 and "turned off" in r.json()["detail"]
+
+
+def test_the_owner_of_a_hosting_computer_publishes_with_the_switch_off(team, seals):
+    """I15: on a computer that hosts a team the switch governs the team, not its owner."""
+    client, ctx, people = team
+    admin, admin_auth = people["Admin"]
+    ann, ann_auth = people["Ann"]
+    ctx.settings.team_owner_id = admin.id
+    assert not ctx.settings.allow_publishing
+    reset = _as(ctx, admin)
+    try:
+        mine = _meeting(ctx)
+    finally:
+        access.current.reset(reset)
+    pub = _publish(client, mine.id, admin_auth)
+    assert pub["url"] and pub["published_by"] == "Admin"
+    assert client.get("/api/publications", headers=admin_auth).status_code == 200
+
+    # A member still needs the switch, and gets the same refusal as on any team server.
+    reset = _as(ctx, ann)
+    try:
+        theirs = _meeting(ctx)
+    finally:
+        access.current.reset(reset)
+    r = client.put(f"/api/sessions/{theirs.id}/publication", json={}, headers=ann_auth)
+    assert r.status_code == 403 and "turned off" in r.json()["detail"]
+    ctx.settings.allow_publishing = True
+    assert _publish(client, theirs.id, ann_auth)["published_by"] == "Ann"
 
 
 def test_hiding_identifiers_hides_emails_and_phones(ctx):
@@ -1120,3 +1169,209 @@ def test_a_database_from_before_the_owner_keys_gets_the_columns(tmp_path):
     repo = SessionRepository(path)  # opening again changes nothing
     assert repo.live_publication(s.id)["version"] == 2
     repo.close()
+
+
+# ---- blocking a reader (live publications M4, task 3) ---------------------------------------
+
+
+RID = "ab" * 8
+
+
+def _reader_comment(ctx, sid, cid, rid=RID, name="Ana"):
+    from mnemosyne.models.comment import CommentCreate
+    from mnemosyne.services import comments
+    from mnemosyne.services.shared_notes import unrestricted
+
+    with unrestricted():
+        comments.create(
+            ctx,
+            sid,
+            CommentCreate(text=f"Secret words of {cid}"),
+            comment_id=cid,
+            actor=(f"reader:{rid}", f"{name} (reader)"),
+        )
+
+
+def test_blocking_a_reader_through_the_api(client, ctx, host, seals):
+    s = _meeting(ctx)
+    base = f"/api/sessions/{s.id}/publication/readers"
+    assert client.post(f"{base}/{RID}/block").status_code == 404  # not published
+    pub = _publish(client, s.id, where="host", comments=True)
+    assert pub["blocked_readers"] == []
+    _reader_comment(ctx, s.id, "a" * 12)
+    _reader_comment(ctx, s.id, "b" * 12, rid="cd" * 8, name="Bo")
+    assert client.post(f"{base}/not-a-rid/block").status_code == 400
+
+    r = client.post(f"{base}/{RID}/block")  # block alone
+    assert r.status_code == 200
+    (blocked,) = r.json()["blocked_readers"]
+    assert blocked["rid"] == RID and blocked["name"] == "Ana" and blocked["at"]
+    assert ctx.repo.get_comment("a" * 12).hidden_at is None
+    again = client.get(f"/api/sessions/{s.id}/publication").json()
+    assert again["blocked_readers"] == [blocked]
+    assert [
+        i["publication"]["blocked_readers"] for i in client.get("/api/publications").json()
+    ] == [[blocked]]
+    assert pub["selection"] == again["selection"]  # the block is not in the selection
+
+    client.post(f"{base}/{RID}/block?hide=1")  # saying it again, now with hide
+    assert ctx.repo.get_comment("a" * 12).hidden_at is not None
+    assert ctx.repo.get_comment("b" * 12).hidden_at is None
+    assert [e["kind"] for e in ctx.repo.events(s.id)].count("reader_blocked") == 1
+
+    r = client.post(f"{base}/{RID}/unblock")
+    assert r.status_code == 200 and r.json()["blocked_readers"] == []
+    assert ctx.repo.get_comment("a" * 12).hidden_at is not None  # unblock does not unhide
+    assert [e["kind"] for e in ctx.repo.events(s.id)].count("reader_unblocked") == 1
+    assert client.post(f"{base}/{RID}/unblock").status_code == 200  # no second line
+    assert [e["kind"] for e in ctx.repo.events(s.id)].count("reader_unblocked") == 1
+    # The row keeps the unblock (it travels), and an update from the dialog keeps the list.
+    assert ctx.repo.live_publication(s.id)["blocked_readers"][RID]["on"] is False
+    client.post(f"{base}/{RID}/block")
+    _publish(client, s.id, where="host", comments=True, follow=True)
+    assert [
+        b["rid"] for b in client.get(f"/api/sessions/{s.id}/publication").json()["blocked_readers"]
+    ] == [RID]
+
+
+def test_only_the_owner_or_an_admin_blocks_readers(team, seals):
+    client, ctx, people = team
+    ctx.http_transport = httpx.MockTransport(FakeHost().handler)
+    ctx.settings.publish_host = "https://pub.example.org"
+    ann, ann_auth = people["Ann"]
+    reset = access.current.set(access.Principal(ann.id, ann.name, ann.role))
+    try:
+        s = _meeting(ctx)
+    finally:
+        access.current.reset(reset)
+    ctx.settings.allow_publishing = True
+    _publish(client, s.id, ann_auth, where="host", comments=True)
+    base = f"/api/sessions/{s.id}/publication/readers/{RID}"
+    rex_auth = people["Rex"][1]
+    assert client.post(f"{base}/block", headers=rex_auth).status_code == 403
+    assert client.post(f"{base}/unblock", headers=rex_auth).status_code == 403
+    assert client.post(f"{base}/block", headers=ann_auth).status_code == 200
+    seen = client.get(f"/api/sessions/{s.id}/publication", headers=rex_auth).json()
+    assert seen["blocked_readers"] == []  # a reviewer sees that it is published, not who
+    admin = client.get(f"/api/sessions/{s.id}/publication", headers=people["Admin"][1]).json()
+    assert [b["rid"] for b in admin["blocked_readers"]] == [RID]
+    assert client.post(f"{base}/unblock", headers=people["Admin"][1]).status_code == 200
+
+
+def test_a_database_from_before_the_block_list_gets_the_column(tmp_path):
+    import sqlite3
+
+    from mnemosyne.storage.sqlite import SessionRepository
+
+    path = tmp_path / "old.sqlite"
+    SessionRepository(path).close()
+    raw = sqlite3.connect(path)
+    raw.execute("ALTER TABLE publications DROP COLUMN blocked_readers")
+    raw.commit()
+    raw.close()
+    repo = SessionRepository(path)  # migrates
+    s = repo.save(Session(name="x", created_at=datetime(2026, 11, 9, 9, 0)))
+    repo.put_publication(
+        {
+            "id": "a" * 16,
+            "session_id": s.id,
+            "key": b"k" * 32,
+            "token": "t",
+            "place": "host",
+            "version": 1,
+            "selection": {},
+            "created_at": "2026-11-09T09:00:00+00:00",
+            "updated_at": "2026-11-09T09:00:00+00:00",
+        }
+    )
+    assert repo.live_publication(s.id)["blocked_readers"] == {}
+    assert repo.set_blocked_reader("nope", RID, True, "2026-11-09T10:00:00+00:00") is None
+    row = repo.set_blocked_reader("a" * 16, RID, True, "2026-11-09T10:00:00+00:00", "Ana")
+    assert row["blocked_readers"] == {
+        RID: {"at": "2026-11-09T10:00:00+00:00", "on": True, "name": "Ana"}
+    }
+    assert row["updated_at"] == "2026-11-09T09:00:00+00:00"  # the selection must not lose a merge
+    repo.close()
+    repo = SessionRepository(path)
+    assert repo.live_publication(s.id)["blocked_readers"][RID]["on"] is True
+    repo.close()
+
+
+def _replace(client, sid, headers=None):
+    r = client.post(f"/api/sessions/{sid}/publication/replace", headers=headers)
+    assert r.status_code == 200, r.text
+    job = _wait(client, r.json()["id"], headers=headers)
+    assert job["status"] == "completed", job
+    return job["result"]["publication"]
+
+
+def test_replacing_the_link_of_a_hosted_publication(client, ctx, host, seals):
+    s = _meeting(ctx)
+    base = f"/api/sessions/{s.id}/publication"
+    assert client.post(f"{base}/replace").status_code == 404  # not published
+    old = _publish(
+        client, s.id, where="host", follow=True, comments=True, moderate=True, title="Notes"
+    )
+    old_row = ctx.repo.live_publication(s.id)
+    _reader_comment(ctx, s.id, "a" * 12)
+    assert client.post(f"{base}/readers/{RID}/block").status_code == 200
+    assert ctx.repo.live_publication(s.id)["blocked_readers"]
+    new = _replace(client, s.id)
+    assert new["id"] != old["id"] and new["url"] != old["url"] and new["version"] == 1
+    assert _key_and_id(new["url"])[1] != _key_and_id(old["url"])[1]
+    # The same choices, the same switches; nothing of the old readers.
+    for field in ("follow", "comments", "moderate", "title", "where", "quotes"):
+        assert new["selection"][field] == old["selection"][field], field
+    assert new["blocked_readers"] == []
+    row = ctx.repo.live_publication(s.id)
+    assert row["id"] == new["id"] and row["blocked_readers"] == {}
+    assert row["sign_key"] != old_row["sign_key"] and row["box_key"] != old_row["box_key"]
+    assert row["token"] != old_row["token"]
+    # The old one is gone from the host and from here; the new one is up.
+    assert ("DELETE", f"/pub/{old['id']}") in [(m, p) for m, p, _ in host.calls]
+    assert client.get(f"/pub/{old['id']}").status_code == 410
+    assert host.manifest is not None and host.version == 1
+    assert _manifest(host, new).version == 1
+    assert client.get(f"{base}").json()["id"] == new["id"]
+    # One history line, with both ids and no key; the seals of the two steps.
+    events = ctx.repo.events(s.id)
+    (line,) = [e for e in events if e["kind"] == "publication_replaced"]
+    assert line["detail"]["publication"] == new["id"] and line["detail"]["replaces"] == old["id"]
+    assert pf.encode_key(row["key"]) not in json.dumps(events, default=str)
+    assert [e["kind"] for e in events].count("unpublished") == 0
+    assert seals == [
+        (s.id, "published"),
+        (s.id, "unpublished"),
+        (s.id, "published"),
+    ]
+
+
+def test_replacing_the_link_of_a_publication_on_this_computer(client, ctx, fake_cut, seals):
+    s = _meeting(ctx, audio="/nowhere/mixed.ogg")
+    old = _publish(client, s.id, quotes=[{"start": 0, "end": 6, "with_clip": True}])
+    new = _replace(client, s.id)
+    assert new["id"] != old["id"] and new["where"] == "local" and new["version"] == 1
+    assert client.get(f"/pub/{old['id']}").status_code == 410
+    assert client.get(f"/pub/{new['id']}").status_code == 200
+    assert new["selection"]["quotes"] == old["selection"]["quotes"]
+    kinds = [e["kind"] for e in ctx.repo.events(s.id)]
+    assert "publication_replaced" in kinds and "unpublished" not in kinds
+
+
+def test_only_the_owner_or_an_admin_replaces_the_link(team, seals):
+    client, ctx, people = team
+    ctx.http_transport = httpx.MockTransport(FakeHost().handler)
+    ctx.settings.publish_host = "https://pub.example.org"
+    ann, ann_auth = people["Ann"]
+    reset = access.current.set(access.Principal(ann.id, ann.name, ann.role))
+    try:
+        s = _meeting(ctx)
+    finally:
+        access.current.reset(reset)
+    ctx.settings.allow_publishing = True
+    old = _publish(client, s.id, ann_auth, where="host", comments=True)
+    url = f"/api/sessions/{s.id}/publication/replace"
+    assert client.post(url, headers=people["Rex"][1]).status_code == 403
+    assert ctx.repo.live_publication(s.id)["id"] == old["id"]
+    new = _replace(client, s.id, people["Admin"][1])
+    assert new["id"] != old["id"] and new["published_by"] == "Admin"

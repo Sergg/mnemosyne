@@ -8,9 +8,12 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from ... import access
+from ...config import hosts_team, personal_allowed
 from ...models.base import ApiModel
 from ...services import prefs, supervision
-from ...services.users import InvalidInvite, User
+from ...services.pairing_prep import PairingUnavailable, prepare_pairing
+from ...services.users import InvalidInvite, User, admin_refusal
+from ..auth import is_owner_channel
 from ..context import AppContext, get_ctx
 
 router = APIRouter(prefix="/api/users", tags=["users"])
@@ -27,6 +30,11 @@ class Me(ApiModel):
     role: str
     team_mode: bool
     cloud_models: bool  # OpenAI and Anthropic may be used (the local-only choice means something)
+    hosts_team: bool  # this computer is a main computer that also hosts a team
+    personal: bool  # personal features exist here (not on a dedicated team server)
+    # This request is the owner's: the window, the API token or a paired computer on a hosting
+    # computer (auth.is_owner_channel), anyone on a plain computer; nobody on a dedicated server.
+    owner: bool
     supervision: bool  # flagged meetings to review (services/supervision.py)
 
 
@@ -64,6 +72,10 @@ class Invite(ApiModel):
     code: str  # the web app links to <its address>/?invite=<code>
     expires_at: datetime
     user: UserInfo
+    # On a computer that hosts a team: what a teammate pastes in their Mnemosyne app,
+    # `<this computer's ticket>#<code>` (the form pairing invites use). None elsewhere.
+    app_invite: str | None = None
+    app_invite_problem: str = ""  # why there is no app invite on a hosting computer
 
 
 class RedeemRequest(BaseModel):
@@ -76,7 +88,32 @@ class Redeemed(ApiModel):
     user: UserInfo
 
 
-def _info(u: User, full: bool) -> UserInfo:
+async def _make_invite(ctx: AppContext, user, code: str, expires: float) -> Invite:
+    """The invite response; on a hosting computer with the app invite beside the code (its
+    sidecar is started first, and the API token made, as for any pairing)."""
+    invite = Invite(
+        code=code, expires_at=datetime.fromtimestamp(expires), user=_info(user, True, ctx)
+    )
+    if hosts_team(ctx.settings):
+        try:
+            await prepare_pairing(ctx, link=True)
+            invite.app_invite = f"{ctx.link.status.ticket}#{code}"
+        except PairingUnavailable as e:
+            invite.app_invite_problem = str(e)
+    return invite
+
+
+def _only_owner_admin(ctx: AppContext, role: str | None, user_id: str = "") -> None:
+    """409 when this would make someone besides the owner an admin on a computer that hosts a
+    team (services/users.py `admin_refusal`)."""
+    message = admin_refusal(ctx.settings, role, user_id)
+    if message:
+        raise HTTPException(status_code=409, detail=message)
+
+
+def _info(u: User, full: bool, ctx: AppContext | None = None) -> UserInfo:
+    # An app member's devices (services/pairing.py MEMBER) are listed after the browsers'.
+    apps = ctx.pairing.members_for(u.id) if full and ctx is not None else []
     return UserInfo(
         id=u.id,
         name=u.name,
@@ -89,14 +126,21 @@ def _info(u: User, full: bool) -> UserInfo:
             UserDevice(device=t.device, created_at=t.created_at, last_seen_at=t.last_seen_at)
             for t in u.tokens
         ]
+        + [
+            UserDevice(
+                device=f"{d.name} (app)", created_at=d.created_at, last_seen_at=d.last_seen_at
+            )
+            for d in apps
+        ]
         if full
         else [],
     )
 
 
 @router.get("/me", response_model=Me)
-async def me(ctx: AppContext = Depends(get_ctx)):
+async def me(request: Request, ctx: AppContext = Depends(get_ctx)):
     p = access.principal()
+    owner = personal_allowed(ctx.settings) and is_owner_channel(ctx, request.state)
     if p is None:
         return Me(
             id="",
@@ -104,6 +148,9 @@ async def me(ctx: AppContext = Depends(get_ctx)):
             email="",
             role=access.ADMIN,
             team_mode=ctx.settings.team_mode,
+            hosts_team=hosts_team(ctx.settings),
+            personal=personal_allowed(ctx.settings),
+            owner=owner,
             cloud_models=ctx.settings.cloud_models,
             supervision=supervision.enabled(ctx.settings),
         )
@@ -114,6 +161,9 @@ async def me(ctx: AppContext = Depends(get_ctx)):
         email=user.email if user else "",
         role=p.role,
         team_mode=ctx.settings.team_mode,
+        hosts_team=hosts_team(ctx.settings),
+        personal=personal_allowed(ctx.settings),
+        owner=owner,
         cloud_models=ctx.settings.cloud_models,
         supervision=supervision.enabled(ctx.settings),
     )
@@ -144,38 +194,45 @@ async def set_my_prefs(body: prefs.UserPrefs, ctx: AppContext = Depends(get_ctx)
 async def list_users(ctx: AppContext = Depends(get_ctx)):
     """Everyone's name and role (a reviewer sees whose meeting is whose); details for admins."""
     full = access.is_admin()
-    return [_info(u, full) for u in ctx.users.list()]
+    return [_info(u, full, ctx) for u in ctx.users.list()]
 
 
 @router.post("", response_model=Invite, dependencies=[Depends(admin_only)])
 async def add_user(body: NewUser, ctx: AppContext = Depends(get_ctx)):
+    _only_owner_admin(ctx, body.role)
     try:
         user = ctx.users.add(body.name, body.email, body.role)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     code, expires = ctx.users.invite(user.id)
-    return Invite(code=code, expires_at=datetime.fromtimestamp(expires), user=_info(user, True))
+    return await _make_invite(ctx, user, code, expires)
 
 
 @router.patch("/{user_id}", response_model=UserInfo, dependencies=[Depends(admin_only)])
 async def change_user(user_id: str, body: UserChange, ctx: AppContext = Depends(get_ctx)):
+    _only_owner_admin(ctx, body.role, user_id)
     try:
         user = ctx.users.update(user_id, **body.model_dump(exclude_none=True))
     except KeyError as e:
         raise HTTPException(status_code=404, detail="No such person") from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    return _info(user, True)
+    if user.disabled:  # a disabled person's apps go too: the sidecar stops accepting them
+        ctx.pairing.revoke_members(user.id)
+    return _info(user, True, ctx)
 
 
 @router.post("/{user_id}/invite", response_model=Invite, dependencies=[Depends(admin_only)])
 async def invite(user_id: str, ctx: AppContext = Depends(get_ctx)):
+    existing = ctx.users.get(user_id)
+    if existing is not None:
+        _only_owner_admin(ctx, existing.role, user_id)
     try:
         code, expires = ctx.users.invite(user_id)
     except KeyError as e:
         raise HTTPException(status_code=404, detail="No such person") from e
     user = ctx.users.get(user_id)
-    return Invite(code=code, expires_at=datetime.fromtimestamp(expires), user=_info(user, True))
+    return await _make_invite(ctx, user, code, expires)
 
 
 @router.post("/me/signout")
@@ -194,11 +251,15 @@ async def sign_out_everywhere(user_id: str, ctx: AppContext = Depends(get_ctx)):
     if ctx.users.get(user_id) is None:
         raise HTTPException(status_code=404, detail="No such person")
     ctx.users.sign_out(user_id)
+    ctx.pairing.revoke_members(user_id)
     return {"ok": True}
 
 
 @router.post("/redeem", response_model=Redeemed)
 async def redeem(body: RedeemRequest, ctx: AppContext = Depends(get_ctx)):
+    pending = ctx.users.invited(body.code)
+    if pending is not None:
+        _only_owner_admin(ctx, pending.role, pending.id)
     try:
         user, token = ctx.users.redeem(body.code, body.device)
     except InvalidInvite as e:

@@ -26,7 +26,10 @@ room when the host says this one is gone (4410). Readers' frames (COMMENT, task 
 `_on_reader_frame`: opened with the row's box key, the reader's signature checked, then the op
 (create, reply, edit, delete) applied through services/comments.py as `reader:<rid>`, with the
 anchor rules of C8, the caps (MAX_TEXT, MAX_NAME, RATE_OPS in RATE_WINDOW), the replay rule
-(`readers.json` beside the publication's files) and nothing while comments are off. The
+(`readers.json` beside the publication's files) and nothing while comments are off. A passage
+of the published notes (M4) becomes a `notes` comment whose mark the bridge puts on the real
+text itself (`_create_on_notes`: services/notes_anchor.py finds it, shared_notes marks it under
+the notes lock, off the event loop); META `notes` says when that can be done. The
 readers' threads (`threads_for_readers`) go back as THREADS, debounced, after every `comments`
 event of the meeting and every change of the selection. With `moderate` on (task 13b) a reader's
 comment reaches the other readers once the owner approved it (`comments.approve`); its writer's
@@ -60,7 +63,24 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict
 
 from .. import access
+from ..config import hosts_team
 from . import pub_live_format as plf
+from .room_connection import (
+    CLOSE_BAD_TOKEN,
+    CLOSE_DELETED,
+    CLOSE_ENDED,
+    CLOSE_FULL,
+    CLOSE_LAGGED,
+    CLOSE_TOO_LARGE,
+    RETRY_BACKOFF,
+    T_NOTES,
+    CloseAction,
+    Decision,
+    ReadAction,
+    RoomConnection,
+    RoomHooks,
+    WelcomeAction,
+)
 
 if TYPE_CHECKING:
     from ..api.context import AppContext
@@ -68,6 +88,7 @@ if TYPE_CHECKING:
     from ..models.comment import Comment, CommentCreate
     from ..models.publication import PublicationSelection
     from ..models.session import Session
+    from .notes_anchor import Locate
 
 logger = logging.getLogger(__name__)
 
@@ -262,7 +283,7 @@ class Watcher:
         publishing off, a selection `check_live` refuses, or nobody to publish as."""
         from ..models.publication import PublicationSelection
         from .origin import is_foreign
-        from .publishing import PublishError, _dt, _now, allowed, check_live, served_by
+        from .publishing import PublishError, _dt, _now, check_live, served_by
 
         app = self.ctx
         row = app.repo.live_publication(session_id)
@@ -273,7 +294,7 @@ class Watcher:
         session = app.repo.get(session_id)
         if session is None or is_foreign(session):
             return None
-        if served_by(app, row) is not None or not allowed(app):
+        if served_by(app, row) is not None:
             return None
         try:
             sel = PublicationSelection.model_validate(row["selection"])
@@ -281,7 +302,7 @@ class Watcher:
         except (PublishError, ValueError):
             return None
         who = self._owner(session)
-        if who is _NOBODY:
+        if who is _NOBODY or not _allowed_for(app, who):
             return None
         return row, session, sel, who
 
@@ -289,11 +310,9 @@ class Watcher:
         """The principal the job runs as: the meeting's owner as a user of this backend (so a
         team server's rules, `check_may_publish`, hold), unrestricted on a desktop whose
         meetings have no such owner (as its own requests are), `_NOBODY` on a team server
-        whose owner is gone or disabled."""
-        user = self.ctx.users.get(session.owner_id) if session.owner_id else None
-        if user is not None and not user.disabled:
-            return access.Principal(user.id, user.name, user.role)
-        return _NOBODY if self.ctx.settings.team_mode else None
+        whose owner is gone or disabled. A meeting with no owner on a computer that hosts a team
+        is its owner's (`_publisher`)."""
+        return _publisher(self.ctx, session)
 
     def _submit(self, session_id: str, sel: PublicationSelection, who: Any) -> Job:
         from . import publishing
@@ -356,9 +375,7 @@ ONE_SHOT_TIMEOUT = 15.0  # seconds a one-shot VERSION may take, all in all
 MAX_MESSAGE = 16 * 1024 * 1024  # a room snapshot can be 8 MiB
 NO_REPLAY = 2**53 - 1  # a one-shot's `since`: none of the log, no snapshot
 
-T_FRAME, T_PRESENCE, T_SNAPSHOT = 0x01, 0x02, 0x03
-CLOSE_BAD_TOKEN, CLOSE_ENDED, CLOSE_DELETED, CLOSE_TOO_LARGE = 4401, 4403, 4410, 4413
-CLOSE_LAGGED, CLOSE_FULL = 4409, 4429
+T_FRAME = T_NOTES  # the wire's tags and close codes are room_connection.py's
 
 UNSUPPORTED = "This host cannot push updates: readers check every minute"
 NOT_ON_HOST = "The publish host no longer has this publication"
@@ -389,20 +406,30 @@ class ThreadsFrame(_Frame):
 
     `pending` (approval on, task 13b): per reader (rid), the ids of that reader's own comments
     still waiting for the owner's approval, roots and replies. Ids only, never a word of what
-    they say: every reader receives THREADS, and the writer's page keeps its own text."""
+    they say: every reader receives THREADS, and the writer's page keeps its own text.
+
+    `blocked` (M4): the rids the owner turned comments off for, sorted. Ids only, like
+    `pending`: every rid is already in every comment of THREADS. A blocked reader's page says
+    so; the others' pages ignore it. An older owner sends none."""
 
     KIND: ClassVar[plf.Kind] = plf.Kind.THREADS
     threads: list[dict[str, Any]]
     pending: dict[str, list[str]] = {}
+    blocked: list[str] = []
     at: str
 
 
 class MetaFrame(_Frame):
-    """The switches as readers need them, and the room's heartbeat. The newest `at` wins."""
+    """The switches as readers need them, and the room's heartbeat. The newest `at` wins.
+
+    `notes` (M4): readers may comment on the published notes: comments on, the notes published
+    and not empty, and a sidecar here that marks the passage (`PubBridge.notes_ok`). An older
+    owner sends no `notes`: the viewer reads it as false."""
 
     KIND: ClassVar[plf.Kind] = plf.Kind.META
     comments: bool
     follow: bool
+    notes: bool
     at: str
 
 
@@ -421,6 +448,10 @@ MAX_NAME = 80  # characters of a reader's name (guest_notes.MAX_NAME)
 MAX_CONTEXT = 200  # characters of a body anchor's prefix or suffix (the viewer sends 32)
 RATE_OPS = 20  # comment operations a reader may make ...
 RATE_WINDOW = 600.0  # ... in this many seconds; more are dropped
+# ... and this many across all readers of the publication in the same window: a reader who
+# clears their storage is a new rid with a new budget (C7), so the per-reader cap alone is none.
+RATE_TOTAL = 60
+MAX_BLOCKED = 200  # rids THREADS names (the newest blocks); a few in practice
 THREADS_DEBOUNCE = 2.0  # seconds: comments that change together make one THREADS
 META_NUDGE = 30.0  # seconds: at most one META in this time for ops sent while comments are off
 ON_QUOTE = 280  # characters of the quote in a thread kept on the meeting as a whole ("On: …")
@@ -428,7 +459,7 @@ MAX_PENDING_EACH = 50  # waiting comment ids THREADS names per reader (the newes
 MAX_PENDING = 2000  # ... and in all
 MAX_THREADS_BYTES = 1_500_000  # a THREADS stays well inside the host's 2 MiB frame
 OPS = ("create", "reply", "edit", "delete")
-OP_TARGETS = ("", "body", "decision", "question", "item", "quote")
+OP_TARGETS = ("", "body", "decision", "question", "item", "quote", "notes")
 ITEM_PARTS = {"decision": "decisions", "question": "questions", "item": "action_items"}
 NO_ANCHOR: dict[str, Any] = {"target": "", "target_id": None, "quote_id": None, "quote": None}
 
@@ -442,6 +473,7 @@ class _Shown:
         from .publishing import Redaction, build_content
 
         self.sel = sel
+        self.app, self.session_id = app, session.id
         self.content, self.specs = build_content(app, session, sel)
         # The manifest's own names and text rules (build_content uses the same class).
         self.redaction = Redaction(session, sel)
@@ -453,9 +485,36 @@ class _Shown:
             "item": {a["id"]: a["text"] for a in c["action_items"]},
         }
         self.quotes: dict[str, str] = {q["id"]: q["text"] for q in c["quotes"]}
+        self._marks: tuple[str, dict] | None = None
+        self._marks_read = False
 
     def text(self, value: str) -> str:
         return self.redaction.text(value)
+
+    def notes_marks(self) -> tuple[str, dict] | None:
+        """The notes' plain text and comment ranges as last folded (read once)."""
+        from .shared_notes import unrestricted
+
+        if not self._marks_read:
+            with unrestricted():
+                self._marks = self.app.repo.notes_marks(self.session_id)
+            self._marks_read = True
+        return self._marks
+
+    def notes_quote(self, root: Comment) -> str | None:
+        """A notes thread's quote as the publication shows it: the marked text of the last
+        fold through the names and text rules, else (detached, no fold yet) its own quote the
+        same way; None for a deleted one."""
+        from .comments import place_notes
+
+        if root.deleted:
+            return None
+        marks = self.notes_marks()
+        found, _ = place_notes(root.id, root.quote, marks)
+        if found is not None and marks is not None:
+            marked = marks[0][found[0] : found[1]].replace("\x1f", "\t")
+            return self.text(marked) or None
+        return self.text(root.quote) or None
 
     def anchor(self, root: Comment) -> dict[str, Any] | None:
         """Where a reader thread is, as THREADS says it ({target, target_id, quote_id, quote}),
@@ -491,7 +550,11 @@ class _Shown:
                 "target_id": root.target_id or None,
                 "quote": self.items[target].get(root.target_id),
             }
-        return None  # the notes, and anything readers cannot write on
+        if target == "notes":
+            if not self.sel.notes or not self.content["notes"]:
+                return None
+            return {**NO_ANCHOR, "target": "notes", "quote": self.notes_quote(root)}
+        return None  # anything readers cannot write on
 
     def comment(self, c: Comment, anchor: dict[str, Any]) -> dict[str, Any]:
         """A comment as readers see it: a reader's as they wrote it, with their rid; the owner's
@@ -694,7 +757,8 @@ def _placed(shown: _Shown, op: _Op) -> tuple[CommentCreate, str] | None:
     """(the comment to create, the quote to keep it on the meeting with if its place is not
     found) for a reader's new thread, or None when it is on nothing the publication shows (C8:
     an item by its block id, a quote by its transcript lines, the summary text by quote, the
-    meeting as a whole)."""
+    notes by quote (M4: the bridge marks the passage, `_create_on_notes`), the meeting as a
+    whole)."""
     from ..models.comment import CommentCreate
 
     a, text, sel = op.anchor, op.text, shown.sel
@@ -720,7 +784,12 @@ def _placed(shown: _Shown, op: _Op) -> tuple[CommentCreate, str] | None:
             target="body", exact=exact, prefix=a["prefix"], suffix=a["suffix"], text=text
         )
         return req, exact
-    return CommentCreate(text=text), ""  # the meeting as a whole (or a body anchor on nothing)
+    if target == "notes" and a["exact"].strip():
+        if not sel.notes or not shown.content["notes"]:
+            return None
+        exact = a["exact"]
+        return CommentCreate(target="notes", exact=exact, text=text), exact
+    return CommentCreate(text=text), ""  # the meeting as a whole (or a passage of nothing)
 
 
 def _readers_file(app: AppContext, pub_id: str) -> Path:
@@ -771,10 +840,11 @@ def _removed(stub: dict) -> dict:
     }
 
 
-def _trim(threads: list[dict]) -> list[dict]:
-    """Oldest threads left out while the THREADS would be larger than MAX_THREADS_BYTES."""
+def _trim(threads: list[dict], reserve: int = 0) -> list[dict]:
+    """Oldest threads left out while the THREADS would be larger than MAX_THREADS_BYTES.
+    `reserve`: bytes the rest of the frame takes (`blocked` stays whole, a few ids)."""
     sizes = [len(json.dumps(t, ensure_ascii=False).encode()) for t in threads]
-    total, start = sum(sizes), 0
+    total, start = sum(sizes) + reserve, 0
     while total > MAX_THREADS_BYTES and start < len(threads):
         total -= sizes[start]
         start += 1
@@ -782,6 +852,14 @@ def _trim(threads: list[dict]) -> list[dict]:
 
 
 # -- rows, rooms, time --
+
+
+def _blocked_ids(row: dict | None) -> list[str]:
+    """The rids blocked on the row (`blocked_readers` entries that are `on`), sorted; the newest
+    MAX_BLOCKED when there are more."""
+    entries = (row or {}).get("blocked_readers") or {}
+    on = [(str(e.get("at") or ""), rid) for rid, e in entries.items() if e.get("on")]
+    return sorted(rid for _, rid in sorted(on)[-MAX_BLOCKED:])
 
 
 def _switches(row: dict) -> tuple[bool, bool]:
@@ -812,18 +890,42 @@ def wanted(row: dict | None) -> bool:
     return expires is None or expires > datetime.now(UTC)
 
 
+def _publisher(app: AppContext, session: Session) -> Any:
+    """Who an automatic version of this meeting runs as: its owner as a user of this backend,
+    which on a computer that hosts a team is also the owner of a meeting with none (older ones,
+    made before its owner was stamped on them); unrestricted (None) on a desktop whose meetings
+    have no such owner; `_NOBODY` on a team server whose owner is gone or disabled."""
+    st = app.settings
+    owner_id = session.owner_id or (st.team_owner_id if hosts_team(st) else "")
+    user = app.users.get(owner_id) if owner_id else None
+    if user is not None and not user.disabled:
+        return access.Principal(user.id, user.name, user.role)
+    return _NOBODY if st.team_mode else None
+
+
+def _allowed_for(app: AppContext, who: Any) -> bool:
+    """`publishing.allowed` as `who` (the background watcher has no signed-in caller of its own)."""
+    from .publishing import allowed
+
+    token = access.current.set(who)
+    try:
+        return allowed(app)
+    finally:
+        access.current.reset(token)
+
+
 def _origin_here(app: AppContext, row: dict) -> bool:
     """This machine bridges the publication: publishing is on and the meeting was recorded
     here (not on the other computer of a library-sync pair, not shared with us)."""
     from .origin import is_foreign
-    from .publishing import allowed
     from .shared_notes import unrestricted
 
-    if not allowed(app):
-        return False
     with unrestricted():
         session = app.repo.get(row["session_id"])
-    return session is not None and not is_foreign(session) and not session.shared_from
+    if session is None or is_foreign(session) or session.shared_from:
+        return False
+    who = _publisher(app, session)
+    return who is not _NOBODY and _allowed_for(app, who)
 
 
 def _valid_room(room: str) -> bool:
@@ -1090,6 +1192,15 @@ async def retire(app: AppContext, row: dict, *, clear_pointer: bool = False) -> 
         await bridges.retire(row, clear_pointer=clear_pointer)
 
 
+def row_changed(app: AppContext, row: dict) -> None:
+    """A write to the row that is not a publish (the block list): the running bridge looks at
+    it now, so a change readers must hear (THREADS `blocked`) does not wait for the tick."""
+    bridges = _bridges(app)
+    bridge = bridges.get(row["id"]) if bridges is not None else None
+    if bridge is not None:
+        bridge.update_row(row)
+
+
 def retire_later(app: AppContext, row: dict) -> None:
     """`retire` in the background, from code that is not async (the expiry sweep)."""
     bridges = _bridges(app)
@@ -1174,22 +1285,25 @@ class PubBridge:
         self.state = "offline"  # or "unsupported" (status() adds "live" while connected)
         self.reason = ""  # the last error, for `live_reason` while offline
         self.present = 0  # the room's count, this bridge included
-        self.connected = asyncio.Event()
         self.outq: asyncio.Queue[_Frame] = asyncio.Queue()
-        self.unacked: deque[_Frame] = deque()
+        # The socket: `conn.unacked` holds the frames sent and not acknowledged yet.
+        self.conn = RoomConnection(
+            _PubHooks(self),
+            outq=self.outq,
+            max_message=MAX_MESSAGE,
+            backoff=lambda: ROOM_BACKOFF,  # (tests patch the module's)
+            join_timeout=JOIN_TIMEOUT,
+            label=f"Live publication {row['id']}",
+        )
         self.version: VersionFrame | None = None  # the newest, until the room acknowledges it
-        self.ws: Any = None
         self.task: asyncio.Task | None = None
         self.running = False
         self.closing = False  # retiring: the host's word that the room went is no news
-        self.joins = 0  # successful joins (tests)
         self.dropped = 0  # frames from the room that are not readers' comments, or do not open
         self._refused: set[str] = set()  # rooms whose token the host refused: never again
         self._lookup = True  # look the room up on the host before the next join
-        self._ended = False
-        self._last_error = ""  # the host's last `error` code on this connection
         self._last_at: datetime | None = None
-        self._last_meta: tuple[bool, bool] | None = None
+        self._last_meta: tuple[bool, bool, bool] | None = None  # (follow, comments, notes)
         self._meta_at = float("-inf")
         self._extended_at = float("-inf")
         self._snapshot_at = float("-inf")
@@ -1201,16 +1315,42 @@ class PubBridge:
         # last sent, the pending THREADS, the bus subscription.
         self._ops, self._sent = _read_readers(self.app, self.pub_id)
         self._rates: dict[str, deque[float]] = {}
+        self._rates_all: deque[float] = deque()  # every reader's, for RATE_TOTAL
         self._last_threads: list[dict] | None = None
         self._last_pending: dict[str, list[str]] | None = None
+        self._last_blocked: list[str] | None = None
         self._threads_task: asyncio.Task | None = None
         self._sub: asyncio.Queue | None = None
         self.clock: Callable[[], float] = time.monotonic  # the rate window's (tests swap it)
         self.outcomes: dict[str, int] = {}  # what became of readers' ops, by outcome (tests)
+        # Notes comments (M4): a sidecar that marks passages answered (probed off the loop at
+        # start and every tick), and the marks `_take` left to make once it returns.
+        self.notes_ok = False
+        self._marks_due: list[tuple[str, Locate, tuple[str, str]]] = []
 
     @property
     def readers(self) -> int:
         return max(0, self.present - 1)
+
+    @property
+    def connected(self) -> asyncio.Event:
+        return self.conn.connected
+
+    @property
+    def unacked(self) -> deque[_Frame]:
+        return self.conn.unacked
+
+    @property
+    def joins(self) -> int:
+        return self.conn.joins  # successful joins (tests)
+
+    @property
+    def ws(self) -> Any:
+        return self.conn.ws
+
+    @ws.setter
+    def ws(self, value: Any) -> None:
+        self.conn.ws = value
 
     # -- life --
 
@@ -1251,9 +1391,11 @@ class PubBridge:
         readers other threads (a part unticked takes its threads away): THREADS soon."""
         if row.get("expires_at") != self.row.get("expires_at"):
             self._extended_at = float("-inf")
-        selection_changed = row.get("selection") != self.row.get("selection")
+        selection_changed = row.get("selection") != self.row.get("selection") or (
+            _blocked_ids(row) != _blocked_ids(self.row)
+        )
         self.row = dict(row)
-        if self._last_meta is not None and _switches(row) != self._last_meta:
+        if self._last_meta is not None and self._meta_state() != self._last_meta:
             self.send_meta()
         if selection_changed:
             self.threads_soon()
@@ -1262,6 +1404,7 @@ class PubBridge:
         ticker = asyncio.create_task(self._ticker())
         events = asyncio.create_task(self._events())
         try:
+            await self._probe_notes()  # before the join: its META says it
             await self._connect_loop()
         except asyncio.CancelledError:
             raise
@@ -1370,97 +1513,21 @@ class PubBridge:
     # -- the socket --
 
     async def _connect_loop(self) -> None:
-        from websockets.asyncio.client import connect
-        from websockets.exceptions import (
-            ConnectionClosed,
-            InvalidHandshake,
-            InvalidStatus,
-            InvalidURI,
-        )
+        await self.conn.run()
 
-        from .guest_notes import _is_loopback, ws_url
-
-        attempt = 0
-        while True:
-            if self._lookup or not self.room:
-                outcome = await self._ensure_room()
-                if outcome in ("unsupported", "gone"):
-                    await asyncio.sleep(RETRY_LATER)
-                    continue
-                if outcome != "ok":
-                    await asyncio.sleep(ROOM_BACKOFF[min(attempt, len(ROOM_BACKOFF) - 1)])
-                    attempt += 1
-                    continue
-                self._lookup = False
-                await self.snapshot()  # a failure is logged; the room still works without
-            code: int | None = None
-            status: int | None = None
-            self._last_error = ""
-            self._ended = False
-            try:
-                url = ws_url(self.row["host_url"], self.room)
-                loopback = _is_loopback(urlsplit(url).hostname or "")
-                async with connect(
-                    url,
-                    max_size=MAX_MESSAGE,
-                    compression=None,
-                    open_timeout=JOIN_TIMEOUT,
-                    proxy=None if loopback else True,
-                ) as ws:
-                    self.ws = ws
-                    hello = {"type": "join", "token": self.room_token, "since": self.seq}
-                    await ws.send(json.dumps(hello))
-                    welcome = json.loads(await asyncio.wait_for(ws.recv(), JOIN_TIMEOUT))
-                    if not isinstance(welcome, dict) or welcome.get("type") != "welcome":
-                        raise ValueError("the room did not welcome the bridge")
-                    if welcome.get("ended"):
-                        code = CLOSE_ENDED  # ours are never ended: someone else's, or broken
-                    else:
-                        attempt = 0
-                        self.joins += 1
-                        self.present = int(welcome.get("present") or 0)
-                        self.reason = ""
-                        self.connected.set()
-                        self._joined()
-                        pump = asyncio.create_task(self._pump(ws))
-                        try:
-                            await self._read(ws)
-                        finally:
-                            self.connected.clear()
-                            pump.cancel()
-                            await asyncio.gather(pump, return_exceptions=True)
-                        code = CLOSE_ENDED if self._ended else ws.close_code
-            except ConnectionClosed as e:
-                code = e.rcvd.code if e.rcvd is not None else None
-            except InvalidStatus as e:
-                status = e.response.status_code
-                self.reason = f"The publish host refused the live room ({status})"
-            except (OSError, InvalidHandshake, InvalidURI, TimeoutError, ValueError) as e:
-                self.reason = "Could not reach the publish host's live room"
-                logger.info("Live publication %s: cannot reach its room: %s", self.pub_id, e)
-            finally:
-                self.ws = None
-                self.connected.clear()
-                self._disconnected()
-            if self.closing:
-                return
-            if code in (CLOSE_DELETED, CLOSE_ENDED, CLOSE_BAD_TOKEN) or status in (404, 410):
-                logger.info("Live publication %s: its room is gone (%s)", self.pub_id, code)
-                if code == CLOSE_BAD_TOKEN:
-                    self._refused.add(self.room)
-                self._lose_room()
-                if attempt == 0:  # at once, the first time
-                    attempt = 1
-                    continue
-            elif code == CLOSE_TOO_LARGE and self._last_error == "log_full":
-                await self.snapshot()  # prunes the log (X-Room-Since), then rejoin
-            elif code == CLOSE_LAGGED:
-                attempt = 0
-                continue
-            elif code == CLOSE_FULL:
-                self.reason = "The live room on the publish host is full"
-            await asyncio.sleep(ROOM_BACKOFF[min(attempt, len(ROOM_BACKOFF) - 1)])
-            attempt += 1
+    async def _before_connect(self, attempt: int) -> int | None:
+        """The room lookup before a dial. None: dial; an int: waited, loop with that attempt."""
+        if self._lookup or not self.room:
+            outcome = await self._ensure_room()
+            if outcome in ("unsupported", "gone"):
+                await asyncio.sleep(RETRY_LATER)
+                return attempt
+            if outcome != "ok":
+                await asyncio.sleep(ROOM_BACKOFF[min(attempt, len(ROOM_BACKOFF) - 1)])
+                return attempt + 1
+            self._lookup = False
+            await self.snapshot()  # a failure is logged; the room still works without
+        return None
 
     def _joined(self) -> None:
         """In the room: META, and the newest VERSION the room has not acknowledged."""
@@ -1475,61 +1542,12 @@ class PubBridge:
         while not self.outq.empty():
             self.outq.get_nowait()
 
-    async def _pump(self, ws) -> None:
-        while True:
-            frame = await self.outq.get()
-            env = self._seal(frame)
-            self.unacked.append(frame)
-            if frame is not self._after_snapshot:
-                self._since_snapshot = True  # (the META that follows a snapshot is no news)
-            await ws.send(bytes([T_FRAME]) + env)
-
     def _seal(self, frame: _Frame) -> bytes:
         return plf.sign_frame(
             self.key, self.room, frame.KIND, frame.model_dump(mode="json"), self.row["sign_key"]
         )
 
-    async def _read(self, ws) -> None:
-        async for msg in ws:
-            if isinstance(msg, str):
-                if await self._on_text(ws, msg):
-                    return
-            else:
-                await self._on_binary(bytes(msg))
-
-    async def _on_text(self, ws, text: str) -> bool:
-        """True when the bridge should leave the room."""
-        if text == "ping":
-            await ws.send("pong")
-            return False
-        try:
-            msg = json.loads(text)
-        except ValueError:
-            return False
-        if not isinstance(msg, dict):
-            return False
-        kind = msg.get("type")
-        if kind == "ack":
-            if self.unacked:
-                done = self.unacked.popleft()
-                if done is self.version:
-                    self.version = None
-            self._advance(msg.get("seq"))
-        elif kind == "count":
-            self.present = int(msg.get("present") or 0)
-        elif kind == "ended":
-            self._ended = True
-            return True
-        elif kind == "error":
-            self._last_error = str(msg.get("code") or "")
-            logger.warning("Live publication %s: the host says %s", self.pub_id, self._last_error)
-        return False
-
-    async def _on_binary(self, data: bytes) -> None:
-        if not data or data[0] != T_FRAME or len(data) < 9:
-            return  # the snapshot (0x03) is ours; presence (0x02) is not used here
-        seq = int.from_bytes(data[1:9], "big")
-        env = data[9:]
+    async def _on_frame(self, seq: int, env: bytes) -> None:
         try:
             kind, _ = plf.unseal(self.key, self.room, env)
         except plf.PubLiveFormatError:
@@ -1555,7 +1573,12 @@ class PubBridge:
         except plf.PubLiveFormatError:
             outcome = "unopened"
         else:
-            outcome = self._take(ro)
+            try:
+                outcome = self._take(ro)
+            finally:
+                due, self._marks_due = self._marks_due, []
+            for comment_id, locate, actor in due:
+                await self._mark_notes(comment_id, locate, actor)
         self.outcomes[outcome] = self.outcomes.get(outcome, 0) + 1
         if outcome != "applied":
             logger.info(
@@ -1568,7 +1591,9 @@ class PubBridge:
         cap), "replay" (applied before: a create or reply with a known id, an edit or delete
         not newer than the last op applied on that comment), "not_yours" (an edit or delete of
         a comment that is not this reader's), "rate" (more than RATE_OPS in RATE_WINDOW),
-        "refused" (comments.py or the anchor rules said no)."""
+        "refused" (comments.py or the anchor rules said no), "blocked" (the owner turned comments
+        off for this reader: nothing is written, whatever the op is); "rate" also covers
+        RATE_TOTAL ops across all readers."""
         from . import comments
         from .shared_notes import unrestricted
 
@@ -1577,6 +1602,8 @@ class PubBridge:
         current = self.app.repo.get_publication(self.pub_id)
         if current is not None and current != self.row:
             self.update_row(current)
+        if ro.rid in _blocked_ids(current or self.row):
+            return "blocked"  # before anything is read of it or written for it
         if not wanted(current) or not _switches(current)[1]:
             self._nudge_meta()
             return "off"
@@ -1638,22 +1665,70 @@ class PubBridge:
 
     def _create(self, session: Session, op: _Op, actor: tuple[str, str]) -> None:
         """A reader's new thread, where the manifest says it is (C8); a place comments.py
-        cannot find (a summary passage with a redacted name, say) keeps the thread on the
-        meeting as a whole with the quote in its text, never drops it."""
+        cannot find (a summary passage with a redacted name, say), or a notes passage on a
+        computer that cannot mark one (no sidecar, C5), keeps the thread on the meeting as a
+        whole with the quote in its text, never drops it."""
         from ..models.comment import CommentCreate
-        from .comments import BadComment, create
+        from .comments import BadComment, NotesNotShared, create
 
-        placed = _placed(_Shown(self.app, session, self._selection()), op)
+        shown = _Shown(self.app, session, self._selection())
+        placed = _placed(shown, op)
         if placed is None:
             raise BadComment("Not on a part of the publication")
         req, quote = placed
         try:
-            create(self.app, session.id, req, comment_id=op.id, actor=actor)
-        except BadComment:
+            if req.target == "notes":
+                self._create_on_notes(session, shown, op, req, actor)
+            else:
+                create(self.app, session.id, req, comment_id=op.id, actor=actor)
+        except (BadComment, NotesNotShared):
             if req.target == "":
                 raise
             fallback = CommentCreate(text=_on_meeting(op.text, quote))
             create(self.app, session.id, fallback, comment_id=op.id, actor=actor)
+
+    def _create_on_notes(
+        self,
+        session: Session,
+        shown: _Shown,
+        op: _Op,
+        req: CommentCreate,
+        actor: tuple[str, str],
+    ) -> None:
+        """A reader's thread on the notes (M4, Item 1): made as a web reader's is (its anchor
+        is the mark `comment:<id>`, its quote the reader's passage, detached until marked), and
+        the mark left for `_on_reader_frame` to put, off the event loop, on the passage found
+        in the fold it marks against (`shared_notes.mark_comment_located`). R, the notes as the
+        reader read them, is the publication's own notes (`shown`), worked out here, outside
+        the notes lock. NotesNotShared when this computer cannot mark one (no sidecar: the
+        caller keeps the thread on the meeting)."""
+        from .comments import NotesNotShared, create
+        from .notes_anchor import as_read, locator
+
+        if not self.notes_ok:  # (comments.create would probe the sidecar on the loop)
+            raise NotesNotShared("The notes are not shared on this computer")
+        create(self.app, session.id, req, comment_id=op.id, actor=actor)
+        rendered = as_read(shown.content["notes"] or "")
+        locate = locator(
+            self.app, session, shown.sel, op.anchor, shown.redaction, rendered=rendered
+        )
+        self._marks_due.append((op.id, locate, actor))
+
+    async def _mark_notes(self, comment_id: str, locate: Locate, actor: tuple[str, str]) -> None:
+        """Put a reader's notes thread's mark on its passage, as the reader (the frame log says
+        who). Not found, or the sidecar failing: the thread stays detached, shown by its
+        quote. Marked: a `comments` event, so THREADS carries the marked text."""
+        from .comments import _publish
+        from .shared_notes import mark_comment_located, unrestricted
+
+        with unrestricted():
+            marked = await mark_comment_located(
+                self.app, self.session_id, comment_id, locate, actor[0], actor[1]
+            )
+        if marked:
+            _publish(self.app, self.session_id)
+        else:
+            logger.info("Live publication %s: a reader's notes passage not marked", self.pub_id)
 
     def _reply(self, session: Session, op: _Op, actor: tuple[str, str]) -> None:
         """A reader's reply: only to a thread readers are shown."""
@@ -1669,11 +1744,13 @@ class PubBridge:
     def _rate_ok(self, rid: str) -> bool:
         now = self.clock()
         recent = self._rates.setdefault(rid, deque())
-        while recent and recent[0] <= now - RATE_WINDOW:
-            recent.popleft()
-        if len(recent) >= RATE_OPS:
+        for window in (recent, self._rates_all):
+            while window and window[0] <= now - RATE_WINDOW:
+                window.popleft()
+        if len(recent) >= RATE_OPS or len(self._rates_all) >= RATE_TOTAL:
             return False
         recent.append(now)
+        self._rates_all.append(now)
         return True
 
     def _nudge_meta(self) -> None:
@@ -1703,13 +1780,46 @@ class PubBridge:
         if self.connected.is_set():
             self.outq.put_nowait(frame)
 
+    def _meta_state(self, row: dict | None = None) -> tuple[bool, bool, bool]:
+        """(follow, comments, notes) as META says them: `notes` when comments are on, the
+        selection publishes the notes and they are not empty (`build_content`'s rule), and
+        this computer can mark a passage (`notes_ok`)."""
+        from ..models.publication import PublicationSelection
+        from .publishing import _own_notes
+        from .shared_notes import unrestricted
+
+        row = self.row if row is None else row
+        follow, comments = _switches(row)
+        notes = False
+        if comments and self.notes_ok:
+            sel = PublicationSelection.model_validate(row["selection"])
+            if sel.notes:
+                with unrestricted():
+                    session = self.app.repo.get(self.session_id)
+                    notes = (
+                        session is not None
+                        and not session.shared_from
+                        and bool(_own_notes(self.app, session).strip())
+                    )
+        return follow, comments, notes
+
+    async def _probe_notes(self) -> None:
+        """Whether a sidecar here answers `notes doc` (shared_notes.available runs it once per
+        binary: off the loop)."""
+        from .shared_notes import available
+
+        try:
+            self.notes_ok = await asyncio.to_thread(available)
+        except Exception:
+            logger.warning("Live publication %s: sidecar probe failed", self.pub_id, exc_info=True)
+            self.notes_ok = False
+
     def send_meta(self, now: float | None = None) -> MetaFrame | None:
-        follow, comments = _switches(self.row)
-        self._last_meta = (follow, comments)
+        follow, comments, notes = self._last_meta = self._meta_state()
         self._meta_at = time.monotonic() if now is None else now
         if not self.connected.is_set():
             return None  # said at the next join
-        frame = MetaFrame(comments=comments, follow=follow, at=self._stamp())
+        frame = MetaFrame(comments=comments, follow=follow, notes=notes, at=self._stamp())
         self.outq.put_nowait(frame)
         return frame
 
@@ -1745,12 +1855,14 @@ class PubBridge:
                 thread["replies"].sort(key=lambda c: c["created_at"])
         out.sort(key=lambda t: t["root"]["created_at"])
         _write_readers(self.app, self.pub_id, self._ops, self._sent)
-        return _trim(out), waiting
+        blocked = _blocked_ids(self.row)
+        return _trim(out, len(json.dumps(blocked).encode())), waiting
 
     async def _threads_frame(self) -> ThreadsFrame:
         threads, waiting = await self._threads()
-        self._last_threads, self._last_pending = threads, waiting
-        return ThreadsFrame(threads=threads, pending=waiting, at=self._stamp())
+        blocked = _blocked_ids(self.row)
+        self._last_threads, self._last_pending, self._last_blocked = threads, waiting, blocked
+        return ThreadsFrame(threads=threads, pending=waiting, blocked=blocked, at=self._stamp())
 
     def threads_soon(self) -> None:
         """THREADS in THREADS_DEBOUNCE seconds (whatever else changes meanwhile goes with it)."""
@@ -1792,10 +1904,16 @@ class PubBridge:
         THREADS frame to the readers in the room, and the same as the room's snapshot for the
         ones who join later."""
         threads, waiting = await self._threads()
-        if not force and threads == self._last_threads and waiting == self._last_pending:
+        blocked = _blocked_ids(self.row)
+        if (
+            not force
+            and threads == self._last_threads
+            and waiting == self._last_pending
+            and blocked == self._last_blocked
+        ):
             return  # (a change to the owner's own threads, say: nothing readers see)
-        self._last_threads, self._last_pending = threads, waiting
-        frame = ThreadsFrame(threads=threads, pending=waiting, at=self._stamp())
+        self._last_threads, self._last_pending, self._last_blocked = threads, waiting, blocked
+        frame = ThreadsFrame(threads=threads, pending=waiting, blocked=blocked, at=self._stamp())
         if self.connected.is_set():
             self.outq.put_nowait(frame)
         await self.snapshot(frame)
@@ -1868,8 +1986,9 @@ class PubBridge:
         if current.get("host_url") != self.row.get("host_url"):
             self.bridges.spawn(self.bridges.retire(self.row))
             return  # the next publish (or a restart) bridges it on its new host
+        await self._probe_notes()  # a sidecar installed or gone since: META says so
         self.update_row(current)
-        if _switches(current) != self._last_meta or now - self._meta_at >= META_EVERY:
+        if self._meta_state() != self._last_meta or now - self._meta_at >= META_EVERY:
             self.send_meta(now)
         if self.room and not self._lookup and now - self._extended_at >= EXTEND_EVERY:
             try:
@@ -1886,3 +2005,98 @@ class PubBridge:
         ):
             if await self.snapshot():
                 self._snapshot_at = now
+
+
+class _PubHooks(RoomHooks):
+    """What differs from the guest bridge's connection (room_connection.py): the room is looked
+    up on the host before a dial and may be replaced when the host says it is gone; frames are
+    signed when sent and everything queued or unacknowledged is said again at the next join
+    (META anew, the newest VERSION); the sequence is kept in `room.json`."""
+
+    def __init__(self, bridge: PubBridge) -> None:
+        self.b = bridge
+
+    async def before_connect(self, attempt: int) -> int | None:
+        return await self.b._before_connect(attempt)
+
+    def url(self) -> str:
+        from .guest_notes import ws_url
+
+        b = self.b
+        return ws_url(b.row["host_url"], b.room)
+
+    def join_message(self) -> dict:
+        b = self.b
+        return {"type": "join", "token": b.room_token, "since": b.seq}
+
+    async def on_welcome(self, welcome: dict) -> WelcomeAction:
+        if welcome.get("ended"):
+            return WelcomeAction.LEAVE_ROOM  # ours are never ended: someone else's, or broken
+        b = self.b
+        b.present = int(welcome.get("present") or 0)
+        b.reason = ""
+        return WelcomeAction.CONTINUE
+
+    def on_connected(self) -> None:
+        self.b._joined()
+
+    def prepare(self, item: _Frame) -> bytes:
+        b = self.b
+        env = b._seal(item)
+        b.unacked.append(item)
+        if item is not b._after_snapshot:
+            b._since_snapshot = True  # (the META that follows a snapshot is no news)
+        return bytes([T_FRAME]) + env
+
+    def on_ack(self, done: _Frame) -> None:
+        if done is self.b.version:
+            self.b.version = None
+
+    def advance(self, seq: Any) -> None:
+        self.b._advance(seq)
+
+    def on_count(self, present: int) -> None:
+        self.b.present = present
+
+    async def on_text(self, msg: dict) -> ReadAction | None:
+        return ReadAction.LEAVE_ROOM if msg.get("type") == "ended" else None
+
+    async def on_frame(self, seq: int, envelope: bytes) -> None:
+        await self.b._on_frame(seq, envelope)
+
+    def on_unreachable(self, error: BaseException) -> None:
+        self.b.reason = "Could not reach the publish host's live room"
+        logger.info("Live publication %s: cannot reach its room: %s", self.b.pub_id, error)
+
+    def on_refused(self, status: int) -> None:
+        self.b.reason = f"The publish host refused the live room ({status})"
+
+    def on_disconnected(self) -> None:
+        self.b._disconnected()
+
+    def stop_requested(self) -> bool:
+        return self.b.closing
+
+    async def on_closed(
+        self,
+        code: int | None,
+        status: int | None,
+        last_error: str,
+        attempt: int,
+        unacked: deque,
+    ) -> Decision:
+        b = self.b
+        if code in (CLOSE_DELETED, CLOSE_ENDED, CLOSE_BAD_TOKEN) or status in (404, 410):
+            logger.info("Live publication %s: its room is gone (%s)", b.pub_id, code)
+            if code == CLOSE_BAD_TOKEN:
+                b._refused.add(b.room)
+            b._lose_room()
+            if attempt == 0:  # at once, the first time
+                return Decision(CloseAction.RETRY_NOW, 1)
+        elif code == CLOSE_TOO_LARGE and last_error == "log_full":
+            await b.snapshot()  # prunes the log (X-Room-Since), then rejoin
+        elif code == CLOSE_LAGGED:
+            return Decision(CloseAction.RETRY_NOW, 0)
+        elif code == CLOSE_FULL:
+            b.reason = "The live room on the publish host is full"
+        return RETRY_BACKOFF

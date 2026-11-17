@@ -308,7 +308,8 @@ export interface paths {
         /**
          * Import Audio
          * @description Create a session from an uploaded audio/video file and (by default) transcribe it. With
-         *     `session_id`, the file is added to that meeting as its next part instead.
+         *     `session_id`, the file is added to that meeting as its next part instead. `for_team`: the
+         *     meeting moves to the team this computer is in once its work is done.
          */
         post: operations["import_audio_api_audio_import_post"];
         delete?: never;
@@ -569,6 +570,46 @@ export interface paths {
         get: operations["desktop_calendars_api_calendar_desktop_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/connections/devices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Connected Devices */
+        get: operations["list_connected_devices_api_connections_devices_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/connections/handoff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Handoff
+         * @description A finished recording from a paired computer becomes a meeting here (multipart: `meta`
+         *     JSON {handoff_id, title, started_at, ended_at, notes, sources: [{source, part, offset,
+         *     sample_rate, file, label}], session_id?} plus one WAV or Ogg file per source and part, in
+         *     the field each source names). Idempotent by handoff_id. 413 over 4 GB.
+         */
+        post: operations["handoff_api_connections_handoff_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1066,6 +1107,132 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/joined": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Status */
+        get: operations["status_api_joined_get"];
+        put?: never;
+        post?: never;
+        /**
+         * Leave
+         * @description Leave the team: the host is told when it can be reached (this computer's device there
+         *     is removed), and this computer forgets the membership either way.
+         */
+        delete: operations["leave_api_joined_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/joined/join": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Join
+         * @description Join the team whose app invite this is (Settings on the hosting computer, People and
+         *     access). Turns on this computer's API token and remote access when they are off.
+         */
+        post: operations["join_api_joined_join_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/joined/moves": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Moves
+         * @description Meetings recorded here for the team, waiting to move, and the ones moved lately.
+         */
+        get: operations["list_moves_api_joined_moves_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/joined/moves/{session_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Queue Move
+         * @description Put a meeting of this computer in the team: it moves there once its work is done and is
+         *     then deleted here. 409 for a meeting recorded elsewhere, shared with you or not yours.
+         */
+        post: operations["queue_move_api_joined_moves__session_id__post"];
+        /**
+         * Unqueue Move
+         * @description Keep a waiting meeting here after all.
+         */
+        delete: operations["unqueue_move_api_joined_moves__session_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/joined/moves/{session_id}/consent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Move Consent
+         * @description How the people in a waiting meeting agreed to be recorded (the team asks for it): logged
+         *     in its history as at a recording's start, then the move is tried again.
+         */
+        post: operations["move_consent_api_joined_moves__session_id__consent_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/joined/work": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set Work */
+        put: operations["set_work_api_joined_work_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/local-model": {
         parameters: {
             query?: never;
@@ -1288,6 +1455,32 @@ export interface paths {
         get: operations["me_api_pairing_me_get"];
         put?: never;
         post?: never;
+        /**
+         * Leave
+         * @description An app member leaves the team: revokes the calling device and only that one. Open to
+         *     the device itself (api/auth.py); every other kind of device is removed by the owner.
+         */
+        delete: operations["leave_api_pairing_me_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/pairing/prepare": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Prepare
+         * @description Make this computer ready for the pairing `kind` (what the code routes do themselves), so
+         *     the window can take the new API token before it asks for the code.
+         */
+        post: operations["prepare_api_pairing_prepare_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1435,6 +1628,105 @@ export interface paths {
         get: operations["download_api_records_exports__export_id__get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/satellite": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Status */
+        get: operations["status_api_satellite_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/satellite/outbox/{item_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Discard
+         * @description Delete a waiting or refused recording's audio from this computer, for good. Never while
+         *     it is being recorded or handed over (409).
+         */
+        delete: operations["discard_api_satellite_outbox__item_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/satellite/outbox/{item_id}/new-meeting": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * As New Meeting
+         * @description A waiting or refused recording goes to the main computer as a NEW meeting, not as the
+         *     complete audio of the meeting it streamed into (refused once that one was transcribed).
+         */
+        post: operations["as_new_meeting_api_satellite_outbox__item_id__new_meeting_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/satellite/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start
+         * @description Record with this computer's devices: streamed to the destination (the main computer, or
+         *     the team's host), which records the meeting, or (not reachable) kept here until it can be
+         *     handed over. A destination this computer does not have (no main computer, not in a team,
+         *     signed out): 409.
+         */
+        post: operations["start_api_satellite_start_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/satellite/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stop */
+        post: operations["stop_api_satellite_stop_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2575,6 +2867,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sessions/{session_id}/publication/readers/{rid}/block": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Block Reader
+         * @description Turn comments off for one reader of the live publication (`rid`: the id their browser
+         *     made, see a comment's `rid`): their later comments, edits and deletes are dropped. With
+         *     `hide=1`, what they wrote is also hidden from the other readers. Owner or admin.
+         */
+        post: operations["block_reader_api_sessions__session_id__publication_readers__rid__block_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/publication/readers/{rid}/unblock": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Unblock Reader
+         * @description Turn comments on again for a reader. Comments hidden by a block stay hidden.
+         */
+        post: operations["unblock_reader_api_sessions__session_id__publication_readers__rid__unblock_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/publication/replace": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Replace Link
+         * @description Replace the link: unpublish and publish again with the same choices, in one `publish`
+         *     job whose result is {publication}. The old link dies, readers and their blocks are gone;
+         *     the new publication has its own link and keys. Owner or admin.
+         */
+        post: operations["replace_link_api_sessions__session_id__publication_replace_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sessions/{session_id}/records": {
         parameters: {
             query?: never;
@@ -2974,7 +3330,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Settings */
+        /**
+         * Get Settings
+         * @description Readable by everyone signed in; on a computer that hosts a team only the owner's channels
+         *     get the personal settings (api/auth.py `is_owner_channel`).
+         */
         get: operations["get_settings_api_settings_get"];
         /** Update Settings */
         put: operations["update_settings_api_settings_put"];
@@ -3325,7 +3685,7 @@ export interface paths {
          * Get Media
          * @description The bytes of an image of a meeting's notes (the document only carries its row), for the
          *     computer that synced the meeting. Decrypted here; the caller seals them when it encrypts.
-         *     404 when the bytes are not here.
+         *     404 when the bytes are not here, and for a meeting sync does not carry (a team member's).
          */
         get: operations["get_media_api_sync_media__session_id___sha256__get"];
         put?: never;
@@ -3537,6 +3897,36 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/system/main": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Main Computer
+         * @description The main computer this one uses, as the desktop shell last said.
+         */
+        get: operations["get_main_computer_api_system_main_get"];
+        /**
+         * Set Main Computer
+         * @description The desktop shell connected to the main computer through remote access (and at each
+         *     launch): where its tunnel is, the token and the name (services/main_computer.py). Not
+         *     while this computer is in a team (services/team_member.py): one or the other.
+         */
+        put: operations["set_main_computer_api_system_main_put"];
+        post?: never;
+        /**
+         * Clear Main Computer
+         * @description The desktop shell disconnected from the main computer (forgot it).
+         */
+        delete: operations["clear_main_computer_api_system_main_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/system/phonon": {
         parameters: {
             query?: never;
@@ -3576,6 +3966,23 @@ export interface paths {
          *     recording, transcription and search do not wait for them: what setup does at the end.
          */
         post: operations["prepare_models_api_system_prepare_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/system/role": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** System Role */
+        get: operations["system_role_api_system_role_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -4328,6 +4735,26 @@ export interface components {
             /** Restore Pending */
             restore_pending: string | null;
         };
+        /**
+         * BlockedReader
+         * @description A reader of a live publication the owner turned comments off for (M4). `rid` is the id the
+         *     reader's browser made for itself, so this blocks a browser profile, not a person. `name` is
+         *     the name last seen on one of their comments ("" if none).
+         */
+        BlockedReader: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /** Rid */
+            rid: string;
+        };
         /** Body_add_file_api_assets_file_post */
         Body_add_file_api_assets_file_post: {
             /**
@@ -4350,6 +4777,11 @@ export interface components {
              * Format: binary
              */
             file: string;
+            /**
+             * For Team
+             * @default false
+             */
+            for_team: boolean;
             /** Name */
             name?: string | null;
             /** Session Id */
@@ -4647,6 +5079,8 @@ export interface components {
              * @enum {string}
              */
             kind: "phone" | "desktop" | "sync" | "contact";
+            /** Minutes */
+            minutes?: number | null;
         };
         /** CombineRequest */
         CombineRequest: {
@@ -4839,6 +5273,34 @@ export interface components {
             destinations: ("slack" | "matrix")[];
             /** Trackers */
             trackers: ("github" | "linear" | "jira")[];
+        };
+        /** ConnectedDevice */
+        ConnectedDevice: {
+            /** Can */
+            can: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Id */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "phone" | "computer" | "sync" | "contact";
+            /** Last Seen At */
+            last_seen_at: string | null;
+            /** Name */
+            name: string;
+            /** Remove */
+            remove: string;
+        };
+        /** ContactCodeRequest */
+        ContactCodeRequest: {
+            /** Minutes */
+            minutes?: number | null;
         };
         /** ContactInfo */
         ContactInfo: {
@@ -5295,6 +5757,27 @@ export interface components {
             /** Locked */
             locked: boolean;
         };
+        /**
+         * Erasure
+         * @description Audio deleted on purpose (retention, an admin with a reason): still in the record by its
+         *     plaintext SHA-256, so a copy kept elsewhere (an export) can be checked against it.
+         */
+        Erasure: {
+            /** At */
+            at: string;
+            /** By */
+            by: string;
+            /** Bytes */
+            bytes: number;
+            /** Matched */
+            matched: boolean;
+            /** Name */
+            name: string;
+            /** Reason */
+            reason: string;
+            /** Sha256 */
+            sha256: string;
+        };
         /** ExportRequest */
         ExportRequest: {
             /** End */
@@ -5430,6 +5913,13 @@ export interface components {
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /** HandoffResult */
+        HandoffResult: {
+            /** Replaced */
+            replaced: boolean;
+            /** Session Id */
+            session_id: string;
         };
         /** HistoryEvent */
         HistoryEvent: {
@@ -5605,6 +6095,13 @@ export interface components {
         };
         /** Invite */
         Invite: {
+            /** App Invite */
+            app_invite: string | null;
+            /**
+             * App Invite Problem
+             * @default
+             */
+            app_invite_problem: string;
             /** Code */
             code: string;
             /**
@@ -5686,6 +6183,69 @@ export interface components {
          * @enum {string}
          */
         JobStatus: "queued" | "running" | "completed" | "failed" | "cancelled";
+        /** JoinRequest */
+        JoinRequest: {
+            /** Invite */
+            invite: string;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+        };
+        /** JoinResponse */
+        JoinResponse: {
+            /** Consent Required */
+            consent_required: boolean;
+            /** Host Name */
+            host_name: string | null;
+            /** Joined */
+            joined: boolean;
+            /** New Api Token */
+            new_api_token: string | null;
+            /** Pending Moves */
+            pending_moves: number;
+            /** Reachable */
+            reachable: boolean;
+            /** Signed Out */
+            signed_out: boolean;
+            user: components["schemas"]["JoinedUser"] | null;
+            /**
+             * Work
+             * @enum {string}
+             */
+            work: "here" | "host";
+        };
+        /** JoinedStatus */
+        JoinedStatus: {
+            /** Consent Required */
+            consent_required: boolean;
+            /** Host Name */
+            host_name: string | null;
+            /** Joined */
+            joined: boolean;
+            /** Pending Moves */
+            pending_moves: number;
+            /** Reachable */
+            reachable: boolean;
+            /** Signed Out */
+            signed_out: boolean;
+            user: components["schemas"]["JoinedUser"] | null;
+            /**
+             * Work
+             * @enum {string}
+             */
+            work: "here" | "host";
+        };
+        /** JoinedUser */
+        JoinedUser: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Role */
+            role: string;
+        };
         /** LegalHoldRequest */
         LegalHoldRequest: {
             /** Reason */
@@ -5798,16 +6358,43 @@ export interface components {
             /** Local Only */
             local_only: boolean;
         };
+        /** MainComputerRequest */
+        MainComputerRequest: {
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /** Token */
+            token: string;
+            /** Url */
+            url: string;
+        };
+        /** MainComputerStatus */
+        MainComputerStatus: {
+            /** Connected */
+            connected: boolean;
+            /** Name */
+            name: string;
+            /** Url */
+            url: string;
+        };
         /** Me */
         Me: {
             /** Cloud Models */
             cloud_models: boolean;
             /** Email */
             email: string;
+            /** Hosts Team */
+            hosts_team: boolean;
             /** Id */
             id: string;
             /** Name */
             name: string;
+            /** Owner */
+            owner: boolean;
+            /** Personal */
+            personal: boolean;
             /** Role */
             role: string;
             /** Supervision */
@@ -5912,6 +6499,32 @@ export interface components {
         ModelRequest: {
             /** Model */
             model: string;
+        };
+        /** MoveConsentRequest */
+        MoveConsentRequest: {
+            /**
+             * Consent
+             * @enum {string}
+             */
+            consent: "all_parties" | "in_person" | "one_party";
+        };
+        /** MovedMeetingInfo */
+        MovedMeetingInfo: {
+            /** At */
+            at: string;
+            /** Host Session Id */
+            host_session_id: string;
+            /** Name */
+            name: string;
+            /** Session Id */
+            session_id: string;
+        };
+        /** MovesStatus */
+        MovesStatus: {
+            /** Moved */
+            moved: components["schemas"]["MovedMeetingInfo"][];
+            /** Pending */
+            pending: components["schemas"]["PendingMoveInfo"][];
         };
         /** NewUser */
         NewUser: {
@@ -6219,6 +6832,36 @@ export interface components {
             /** Name */
             name: string;
         };
+        /** OutboxDeleted */
+        OutboxDeleted: {
+            /** Id */
+            id: string;
+        };
+        /** OutboxEntry */
+        OutboxEntry: {
+            /**
+             * Destination
+             * @enum {string}
+             */
+            destination: "main" | "team";
+            /** Id */
+            id: string;
+            /** Last Error */
+            last_error: string;
+            /** Parts */
+            parts: number;
+            /** Replaces */
+            replaces: string | null;
+            /** Started At */
+            started_at: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "recording" | "waiting" | "sending" | "failed";
+            /** Title */
+            title: string;
+        };
         /** PairedDeviceInfo */
         PairedDeviceInfo: {
             /**
@@ -6250,6 +6893,22 @@ export interface components {
             kind: string;
             /** Urls */
             urls: string[];
+        };
+        /**
+         * PartCheck
+         * @description One part of the record compared with the last seal: a part (storage/records.py PARTS) or
+         *     an audio file ("audio/<name without .enc>").
+         */
+        PartCheck: {
+            /** Detail */
+            detail: string;
+            /** Name */
+            name: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "same" | "differs" | "pending" | "unavailable";
         };
         /**
          * PartClock
@@ -6323,6 +6982,21 @@ export interface components {
             person: string;
             /** Updated At */
             updated_at: string;
+        };
+        /** PendingMoveInfo */
+        PendingMoveInfo: {
+            /** Added At */
+            added_at: string;
+            /** Attempts */
+            attempts: number;
+            /** Host Session Id */
+            host_session_id: string | null;
+            /** Last Error */
+            last_error: string;
+            /** Name */
+            name: string;
+            /** Session Id */
+            session_id: string;
         };
         /**
          * PendingRecording
@@ -6424,6 +7098,24 @@ export interface components {
             /** Urls */
             urls: string[];
         };
+        /** PrepareRequest */
+        PrepareRequest: {
+            /**
+             * Kind
+             * @default phone
+             * @enum {string}
+             */
+            kind: "phone" | "desktop" | "sync" | "contact";
+        };
+        /** PrepareResponse */
+        PrepareResponse: {
+            /** Api Token Set */
+            api_token_set: boolean;
+            /** New Api Token */
+            new_api_token: string | null;
+            /** Remote Access */
+            remote_access: boolean;
+        };
         /** ProviderModels */
         ProviderModels: {
             /** Models */
@@ -6435,6 +7127,8 @@ export interface components {
         Publication: {
             /** Behind */
             behind: boolean;
+            /** Blocked Readers */
+            blocked_readers: components["schemas"]["BlockedReader"][];
             /**
              * Created At
              * Format: date-time
@@ -7055,6 +7749,109 @@ export interface components {
              * @default true
              */
             reviewed: boolean;
+        };
+        /** SatelliteMain */
+        SatelliteMain: {
+            /** Name */
+            name: string;
+        };
+        /** SatelliteRecording */
+        SatelliteRecording: {
+            /**
+             * Destination
+             * @enum {string}
+             */
+            destination: "main" | "team";
+            /** Local Id */
+            local_id: string;
+            /** Session Id */
+            session_id: string | null;
+            /** Sources */
+            sources: components["schemas"]["SatelliteSource"][];
+            /** Started At */
+            started_at: string;
+            /** Streaming */
+            streaming: boolean;
+            /** Title */
+            title: string;
+        };
+        /** SatelliteSource */
+        SatelliteSource: {
+            /** Captured */
+            captured: number;
+            /** Connected */
+            connected: boolean;
+            /** Gap */
+            gap: boolean;
+            /** Label */
+            label: string;
+            /** Sent */
+            sent: number;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "mic" | "system";
+        };
+        /** SatelliteStartRequest */
+        SatelliteStartRequest: {
+            /** Consent */
+            consent?: ("all_parties" | "in_person" | "one_party") | null;
+            /**
+             * Destination
+             * @default main
+             * @enum {string}
+             */
+            destination: "main" | "team";
+            /** Mic Device */
+            mic_device?: number | null;
+            /** Session Id */
+            session_id?: string | null;
+            /** System Device */
+            system_device?: number | null;
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+        };
+        /** SatelliteStartResponse */
+        SatelliteStartResponse: {
+            /** Local Id */
+            local_id: string;
+            /** Session Id */
+            session_id: string | null;
+            /** Streaming */
+            streaming: boolean;
+        };
+        /** SatelliteStatus */
+        SatelliteStatus: {
+            main: components["schemas"]["SatelliteMain"] | null;
+            /** Outbox */
+            outbox: components["schemas"]["OutboxEntry"][];
+            /** Reachable */
+            reachable: boolean;
+            recording: components["schemas"]["SatelliteRecording"] | null;
+            team: components["schemas"]["SatelliteMain"] | null;
+            /** Team Reachable */
+            team_reachable: boolean;
+        };
+        /** SatelliteStopRequest */
+        SatelliteStopRequest: {
+            /** Notes */
+            notes?: string | null;
+        };
+        /** SatelliteStopResponse */
+        SatelliteStopResponse: {
+            /** Local Id */
+            local_id: string;
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "streamed" | "handing_over" | "waiting";
+            /** Session Id */
+            session_id: string | null;
         };
         /** SaveClipRequest */
         SaveClipRequest: {
@@ -8427,6 +9224,11 @@ export interface components {
             consent?: ("all_parties" | "in_person" | "one_party") | null;
             /** Device Ids */
             device_ids: number[];
+            /**
+             * For Team
+             * @default false
+             */
+            for_team: boolean;
             /** Session Id */
             session_id?: string | null;
         };
@@ -9066,6 +9868,12 @@ export interface components {
          *     publication, as the SENDER sees it (its own sync id when it is its own).
          */
         SyncPublication: {
+            /** Blocked Readers */
+            blocked_readers: {
+                [key: string]: {
+                    [key: string]: unknown;
+                };
+            };
             /**
              * Box Key
              * @default
@@ -9266,6 +10074,10 @@ export interface components {
         };
         /** SystemInfo */
         SystemInfo: {
+            /** Capture */
+            capture: boolean;
+            /** Capture Problem */
+            capture_problem: string | null;
             /** Diarizer In Use */
             diarizer_in_use: string;
             /** Ffmpeg */
@@ -9290,8 +10102,6 @@ export interface components {
             phonon_bytes: number;
             /** Phonon Installable */
             phonon_installable: boolean;
-            /** Pipewire */
-            pipewire: boolean;
             /** Platform */
             platform: string;
             /** Problems */
@@ -9302,6 +10112,18 @@ export interface components {
             summary_merge: boolean;
             /** Transcriber In Use */
             transcriber_in_use: string;
+        };
+        /** SystemRole */
+        SystemRole: {
+            /** Hosts Team */
+            hosts_team: boolean;
+            /** Personal */
+            personal: boolean;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "main" | "team";
         };
         /** TaskItem */
         TaskItem: {
@@ -9726,10 +10548,18 @@ export interface components {
         Verification: {
             /** Chain Head */
             chain_head: string;
+            /** Erased */
+            erased: components["schemas"]["Erasure"][];
+            /** Format */
+            format: number;
             /** Last Sealed At */
             last_sealed_at: string | null;
             /** Ok */
             ok: boolean;
+            /** Parts */
+            parts: components["schemas"]["PartCheck"][];
+            /** Pending */
+            pending: boolean;
             /** Problems */
             problems: string[];
             /** Seals */
@@ -9807,6 +10637,14 @@ export interface components {
             start: number;
             /** Word */
             word: string;
+        };
+        /** WorkRequest */
+        WorkRequest: {
+            /**
+             * Work
+             * @enum {string}
+             */
+            work: "here" | "host";
         };
         /** AttachRequest */
         mnemosyne__api__routes__assets__AttachRequest: {
@@ -10832,6 +11670,46 @@ export interface operations {
             };
         };
     };
+    list_connected_devices_api_connections_devices_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectedDevice"][];
+                };
+            };
+        };
+    };
+    handoff_api_connections_handoff_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HandoffResult"];
+                };
+            };
+        };
+    };
     list_contacts_api_contacts_get: {
         parameters: {
             query?: never;
@@ -10859,7 +11737,11 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ContactCodeRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -10868,6 +11750,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PairingCode"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -11693,6 +12584,229 @@ export interface operations {
             };
         };
     };
+    status_api_joined_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JoinedStatus"];
+                };
+            };
+        };
+    };
+    leave_api_joined_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JoinedStatus"];
+                };
+            };
+        };
+    };
+    join_api_joined_join_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JoinRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JoinResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_moves_api_joined_moves_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MovesStatus"];
+                };
+            };
+        };
+    };
+    queue_move_api_joined_moves__session_id__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PendingMoveInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    unqueue_move_api_joined_moves__session_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MovesStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    move_consent_api_joined_moves__session_id__consent_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoveConsentRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PendingMoveInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_work_api_joined_work_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JoinedStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     status_api_local_model_get: {
         parameters: {
             query?: never;
@@ -12104,6 +13218,59 @@ export interface operations {
             };
         };
     };
+    leave_api_pairing_me_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    prepare_api_pairing_prepare_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["PrepareRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrepareResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     redeem_api_pairing_redeem_post: {
         parameters: {
             query?: never;
@@ -12311,6 +13478,154 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    status_api_satellite_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SatelliteStatus"];
+                };
+            };
+        };
+    };
+    discard_api_satellite_outbox__item_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutboxDeleted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    as_new_meeting_api_satellite_outbox__item_id__new_meeting_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutboxEntry"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_api_satellite_start_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SatelliteStartRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SatelliteStartResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stop_api_satellite_stop_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SatelliteStopRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SatelliteStopResponse"];
                 };
             };
             /** @description Validation Error */
@@ -14676,6 +15991,103 @@ export interface operations {
             };
         };
     };
+    block_reader_api_sessions__session_id__publication_readers__rid__block_post: {
+        parameters: {
+            query?: {
+                hide?: boolean;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+                rid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Publication"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    unblock_reader_api_sessions__session_id__publication_readers__rid__unblock_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+                rid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Publication"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    replace_link_api_sessions__session_id__publication_replace_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Job"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     meeting_record_api_sessions__session_id__records_get: {
         parameters: {
             query?: never;
@@ -16205,6 +17617,79 @@ export interface operations {
             };
         };
     };
+    get_main_computer_api_system_main_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MainComputerStatus"];
+                };
+            };
+        };
+    };
+    set_main_computer_api_system_main_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MainComputerRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MainComputerStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    clear_main_computer_api_system_main_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MainComputerStatus"];
+                };
+            };
+        };
+    };
     install_phonon_api_system_phonon_post: {
         parameters: {
             query?: never;
@@ -16261,6 +17746,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Job"];
+                };
+            };
+        };
+    };
+    system_role_api_system_role_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemRole"];
                 };
             };
         };

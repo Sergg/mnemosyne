@@ -46,6 +46,9 @@ import type {
   PeerShareInfo,
   ShareStatus,
   PairedDevice,
+  PrepareResult,
+  ConnectedDevice,
+  SystemRole,
   RemoteAccess,
   SyncStatus,
   SystemInfo,
@@ -101,6 +104,13 @@ import type {
 } from '$lib/types/index.js';
 
 import { connectionState } from '$lib/stores/connection.svelte.js';
+import {
+  getLocalDeviceLevel,
+  getLocalDevices,
+  getLocalEchoCancel,
+  runLocalSelfTest,
+  setLocalEchoCancel
+} from '$lib/api/local.js';
 
 function base(): string {
   return connectionState.url;
@@ -137,7 +147,10 @@ export async function getHealth(): Promise<{
 }
 
 // Devices
+// A computer that uses a main computer records with ITS OWN devices (api/local.ts), never the main
+// computer's: the device list, level checks, self-test and echo cancellation go to the local backend.
 export async function getDevices(): Promise<AudioDevice[]> {
+  if (connectionState.devicesAreLocal) return getLocalDevices();
   return request('/api/devices');
 }
 
@@ -145,11 +158,17 @@ export async function getDevices(): Promise<AudioDevice[]> {
 export async function startRecording(
   deviceIds: number[],
   sessionId?: string,
-  consent?: string | null
+  consent?: string | null,
+  forTeam = false
 ): Promise<StartRecordingResponse> {
   return request('/api/audio/start', {
     method: 'POST',
-    body: JSON.stringify({ device_ids: deviceIds, session_id: sessionId ?? null, consent: consent ?? null })
+    body: JSON.stringify({
+      device_ids: deviceIds,
+      session_id: sessionId ?? null,
+      consent: consent ?? null,
+      ...(forTeam ? { for_team: true } : {})
+    })
   });
 }
 
@@ -689,13 +708,14 @@ export async function importSample(): Promise<StopRecordingResponse> {
 
 export async function importAudio(
   file: File,
-  opts: { name?: string; transcribe?: boolean; sessionId?: string } = {}
+  opts: { name?: string; transcribe?: boolean; sessionId?: string; forTeam?: boolean } = {}
 ): Promise<StopRecordingResponse> {
   const form = new FormData();
   form.append('file', file, file.name);
   if (opts.name) form.append('name', opts.name);
   if (opts.sessionId) form.append('session_id', opts.sessionId); // added as the meeting's next part
   if (opts.transcribe === false) form.append('transcribe', 'false');
+  if (opts.forTeam) form.append('for_team', 'true'); // recorded here, moves to the team once transcribed
   const res = await fetch(`${base()}/api/audio/import`, {
     method: 'POST',
     body: form,
@@ -717,6 +737,7 @@ export async function importAudio(
 export type { EchoCancelStatus };
 
 export async function getEchoCancel(): Promise<EchoCancelStatus> {
+  if (connectionState.devicesAreLocal) return getLocalEchoCancel();
   return request('/api/audio/echo-cancel');
 }
 
@@ -728,6 +749,7 @@ export async function setEchoCancel(
   mic?: string,
   noise?: { noise_suppression?: boolean; noise_suppression_db?: number; noise_suppression_record?: boolean },
 ): Promise<EchoCancelStatus> {
+  if (connectionState.devicesAreLocal) return setLocalEchoCancel(enabled, mic, noise);
   return request('/api/audio/echo-cancel', {
     method: 'POST',
     body: JSON.stringify({ enabled, mic, ...noise }),
@@ -840,10 +862,48 @@ export async function getPhoneLink(): Promise<PhoneLink> {
   return request('/api/server/phone');
 }
 
+type PairingKind = 'phone' | 'desktop' | 'sync' | 'contact';
+
+/** Fired after `preparePairing`, with its answer: the Settings form takes the new state, or its
+ * next Save would turn remote access off again. */
+export const PAIRING_PREPARED = 'mnemosyne:pairing-prepared';
+
+/**
+ * Make this computer ready for a pairing: the backend makes the API token (and, for everything
+ * but a phone, turns remote access on and waits for it). When it made the token, this window is
+ * the one that sent none, and it must carry the new one from now on or its next request is
+ * refused. Call it before any pairing route; it throws the backend's reason when it cannot.
+ */
+export async function preparePairing(kind: PairingKind): Promise<void> {
+  const r = await request<PrepareResult>('/api/pairing/prepare', {
+    method: 'POST',
+    body: JSON.stringify({ kind })
+  });
+  if (r.new_api_token) connectionState.save(connectionState.url, r.new_api_token, connectionState.remote);
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(PAIRING_PREPARED, { detail: r }));
+}
+
 /** A one-time pairing code: for a phone, the phone page addresses carrying it; for a computer,
- * the invite to paste on it (needs remote access running). */
-export async function createPairingCode(kind: 'phone' | 'desktop' | 'sync' | 'contact' = 'phone'): Promise<PairingCode> {
-  return request('/api/pairing/codes', { method: 'POST', body: JSON.stringify({ kind }) });
+ * the invite to paste on it. The API token and remote access are made first. */
+/** A one-time pairing code; `minutes` is how long it works (the backend's default is an hour). */
+export async function createPairingCode(kind: PairingKind = 'phone', minutes?: number): Promise<PairingCode> {
+  await preparePairing(kind);
+  return request('/api/pairing/codes', { method: 'POST', body: JSON.stringify({ kind, minutes }) });
+}
+
+/** Everything connected to this computer in one list: phones, computers, sync peers, contacts. */
+export async function getConnectedDevices(): Promise<ConnectedDevice[]> {
+  return request('/api/connections/devices');
+}
+
+/** Remove one of them: `device.remove` is the path to DELETE (the route differs by kind). */
+export async function removeConnectedDevice(path: string): Promise<void> {
+  await request(path, { method: 'DELETE' });
+}
+
+/** `main`, or `team` on a team server. */
+export async function getSystemRole(): Promise<SystemRole> {
+  return request('/api/system/role');
 }
 
 // ---- Sharing with people (contacts and per-meeting shares) -------------------------------------
@@ -853,11 +913,13 @@ export async function getContacts(): Promise<ContactsResponse> {
 }
 
 /** A one-time contact code; `invite` is what the other person pastes in their app. */
-export async function createContactCode(): Promise<PairingCode> {
-  return request('/api/contacts/codes', { method: 'POST' });
+export async function createContactCode(minutes?: number): Promise<PairingCode> {
+  await preparePairing('contact');
+  return request('/api/contacts/codes', { method: 'POST', body: JSON.stringify({ minutes }) });
 }
 
 export async function pairContact(invite: string): Promise<ContactInfo> {
+  await preparePairing('contact');
   return request('/api/contacts/pair', { method: 'POST', body: JSON.stringify({ invite }) });
 }
 
@@ -908,6 +970,7 @@ export async function getSyncStatus(): Promise<SyncStatus> {
 }
 
 export async function syncPair(invite: string, name = ''): Promise<void> {
+  await preparePairing('sync');
   await request('/api/sync/pair', { method: 'POST', body: JSON.stringify({ invite, name }) });
 }
 
@@ -1169,10 +1232,12 @@ export async function setAttendees(sessionId: string, attendees: string[]): Prom
 
 // Levels and the system-audio self-test
 export async function getDeviceLevel(deviceId: number, seconds = 1): Promise<Level> {
+  if (connectionState.devicesAreLocal) return getLocalDeviceLevel(deviceId, seconds);
   return request(`/api/audio/level/${deviceId}?seconds=${seconds}`);
 }
 
 export async function runSelfTest(deviceId: number): Promise<SelfTestResult> {
+  if (connectionState.devicesAreLocal) return runLocalSelfTest(deviceId);
   return request('/api/audio/self-test', { method: 'POST', body: JSON.stringify({ device_id: deviceId }) });
 }
 
@@ -1320,6 +1385,25 @@ export async function publishSession(sessionId: string, selection: PublicationSe
 
 export async function unpublishSession(sessionId: string): Promise<Publication> {
   return request(`/api/sessions/${sessionId}/publication`, { method: 'DELETE' });
+}
+
+/** Replace the link: a `publish` job (unpublish, then publish with the same choices) whose result is {publication}. */
+export async function replacePublication(sessionId: string): Promise<Job> {
+  return request(`/api/sessions/${sessionId}/publication/replace`, { method: 'POST' });
+}
+
+/** Stop one reader (by `rid`) commenting on the published page; `hide` also hides their comments. */
+export async function blockReader(sessionId: string, rid: string, hide: boolean): Promise<Publication> {
+  return request(`/api/sessions/${sessionId}/publication/readers/${encodeURIComponent(rid)}/block?hide=${hide}`, {
+    method: 'POST'
+  });
+}
+
+/** Let a blocked reader comment again (their hidden comments stay hidden). */
+export async function unblockReader(sessionId: string, rid: string): Promise<Publication> {
+  return request(`/api/sessions/${sessionId}/publication/readers/${encodeURIComponent(rid)}/unblock`, {
+    method: 'POST'
+  });
 }
 
 export async function listPublications(): Promise<PublicationListItem[]> {

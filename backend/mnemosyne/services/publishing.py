@@ -35,6 +35,7 @@ from fastapi import HTTPException
 
 from .. import access
 from ..models.publication import (
+    BlockedReader,
     NotesImage,
     Publication,
     PublicationDefaults,
@@ -68,6 +69,8 @@ SEAL_UPDATED = "publication updated"
 SEAL_UNPUBLISHED = "unpublished"
 # The history line of a version made by the watcher (follow): no seal, see `publish(auto=)`.
 EVENT_AUTO_UPDATED = "publication_auto_updated"
+# Replace the link (`replace`): one line for the unpublish and the new publication.
+EVENT_REPLACED = "publication_replaced"
 LIVE_NEEDS_HOST = "Live updates and comments need a publish host"
 _PREVIEW_ID = "0" * 16
 _ID = re.compile(r"^[0-9a-f]{16}$")
@@ -85,8 +88,10 @@ class Gone(LookupError):
 
 
 def allowed(app: AppContext) -> bool:
-    """Publishing is on: always on the desktop, on a team server once an admin allows it."""
-    return not app.settings.team_mode or app.settings.allow_publishing
+    """Publishing is on: always on the desktop, on a team server once an admin allows it. The
+    owner of a computer that hosts a team may whatever the switch says (it governs the team)."""
+    st = app.settings
+    return not st.team_mode or st.allow_publishing or access.is_host_owner(st)
 
 
 def check_may_publish(app: AppContext, session: Session) -> None:
@@ -861,8 +866,20 @@ def to_model(app: AppContext, row: dict, session: Session, local_base: str = "")
         published_by=row.get("published_by", ""),
         local_reach=local_reach(app)[0],
         served_by=elsewhere,
+        blocked_readers=blocked_list(row) if may_see_link else [],
         **_live_fields(app, row),
     )
+
+
+def blocked_list(row: dict) -> list[BlockedReader]:
+    """The readers blocked right now (an unblock leaves its entry in the row so it can travel,
+    but is not listed), newest block first."""
+    out = [
+        BlockedReader(rid=rid, name=str(e.get("name") or ""), at=_dt(str(e.get("at") or "")))
+        for rid, e in (row.get("blocked_readers") or {}).items()
+        if e.get("on") and e.get("at")
+    ]
+    return sorted(out, key=lambda b: b.at, reverse=True)
 
 
 def _live_fields(app: AppContext, row: dict) -> dict[str, Any]:
@@ -1042,13 +1059,15 @@ async def publish(
     local_base: str = "",
     *,
     auto: bool = False,
+    replaces: str | None = None,
 ) -> dict:
     """The publish job: a new publication, or a new version of the meeting's live one.
     `local_base`: this backend's address as the caller reached it, for links to this computer
     when it has no other (local_address). `auto`: the watcher's version of a publication kept
     up to date (services/live_publications.py): the same work, but it is logged as
     `publication_auto_updated`, adds no seal (the seal is on a person's acts: publish, update,
-    unpublish) and keeps `published_by`."""
+    unpublish) and keeps `published_by`. `replaces`: the id of the publication `replace` just
+    unpublished; the history line says so (`publication_replaced`) instead of `published`."""
     session = app.repo.get(session_id)
     if session is None:
         raise PublishError("The meeting is gone")
@@ -1269,13 +1288,17 @@ async def publish(
     if sel.where == "local":
         row["origin"] = ""  # the files that serve it are here
     app.repo.put_publication(row)
+    kind = EVENT_AUTO_UPDATED if auto else ("published" if version == 1 else "publication_updated")
+    if replaces and version == 1:
+        kind = EVENT_REPLACED
     _log(
         app,
         session_id,
-        EVENT_AUTO_UPDATED if auto else ("published" if version == 1 else "publication_updated"),
+        kind,
         row,
         sel,
         len(new_images),
+        **({"replaces": replaces} if replaces else {}),
     )
     if not auto:
         from .records import seal_later
@@ -1301,6 +1324,7 @@ def _log(
     row: dict,
     sel: PublicationSelection,
     images: int = 0,
+    **extra: Any,
 ):
     who = access.principal()
     parts = ["title", *[p for p in PARTS if getattr(sel, p)]]
@@ -1322,11 +1346,15 @@ def _log(
         host=row["host_url"],
         expires_at=row["expires_at"],
         by=who.name if who else "",
+        **extra,
     )
 
 
-async def unpublish(app: AppContext, session_id: str) -> dict | None:
-    """Delete the hosted copy and the local files; the row stays, marked unpublished."""
+async def unpublish(
+    app: AppContext, session_id: str, *, log: bool = True, seal: bool = True
+) -> dict | None:
+    """Delete the hosted copy and the local files; the row stays, marked unpublished. `log`
+    off: `replace` writes its own history line. `seal` off: `replace` seals itself, in order."""
     session = app.repo.get(session_id)
     if session is None:
         return None
@@ -1347,18 +1375,158 @@ async def unpublish(app: AppContext, session_id: str) -> dict | None:
     app.repo.mark_unpublished(row["id"], at)
     row.update(unpublished_at=at, updated_at=at)
     who = access.principal()
-    history.log(
-        app,
-        session_id,
-        "unpublished",
-        publication=row["id"],
-        where="publish host" if row["place"] == "host" else "this computer",
-        by=who.name if who else "",
-    )
-    from .records import seal_later
+    if log:
+        history.log(
+            app,
+            session_id,
+            "unpublished",
+            publication=row["id"],
+            where="publish host" if row["place"] == "host" else "this computer",
+            by=who.name if who else "",
+        )
+    if seal:
+        from .records import seal_later
 
-    seal_later(app, session_id, SEAL_UNPUBLISHED)
+        seal_later(app, session_id, SEAL_UNPUBLISHED)
     return row
+
+
+async def replace(app: AppContext, session_id: str, job: JobContext, local_base: str = "") -> dict:
+    """The replace job (C8): unpublish the meeting's publication (the host's copy and its room
+    first), then publish a new one with the STORED selection: a new id and key, fresh owner
+    keys, an empty block list, the same `follow` / `comments` / `moderate`. Whoever has the old
+    link loses it. One history line, `publication_replaced` (old id, new id, never a key); the
+    two steps seal as they always do."""
+    session = app.repo.get(session_id)
+    if session is None:
+        raise PublishError("The meeting is gone")
+    if not access.can_write(session.owner_id):
+        raise access.Forbidden("Only the meeting's owner or an admin can replace the link")
+    old = app.repo.live_publication(session_id)
+    if old is None:
+        raise PublishError("This meeting is not published")
+    if why := served_elsewhere_message(app, old):
+        raise PublishError(why)
+    sel = PublicationSelection.model_validate(old["selection"])
+    # What can fail before anything is taken down fails now.
+    check_request(app, session, sel)
+    check_live(session, sel)
+    job.update("Taking down the old link", 0.02)
+    try:
+        await unpublish(app, session_id, log=False, seal=False)
+    except HTTPException as e:
+        raise PublishError(str(e.detail)) from e
+    # Sealed here and waited for: in a background thread it could land after the new
+    # publication's seal, and the chain would read published, published, unpublished.
+    from .records import seal as seal_now
+
+    await asyncio.to_thread(seal_now, app, session_id, SEAL_UNPUBLISHED)
+    try:
+        result = await publish(app, session_id, sel, job, local_base, replaces=old["id"])
+    except Exception:
+        history.log(
+            app,
+            session_id,
+            "unpublished",
+            publication=old["id"],
+            where="publish host" if old["place"] == "host" else "this computer",
+            by=(access.principal().name if access.principal() else ""),
+        )
+        raise
+    return result
+
+
+# ---- blocking readers (live publications, M4) ----------------------------------------------
+
+_RID = re.compile(r"^[0-9a-f]{16}$")
+_READER_SUFFIX = " (reader)"
+
+
+def _blocked_target(app: AppContext, session_id: str, rid: str) -> tuple[Session, dict]:
+    """The meeting and its live publication for a block or unblock of `rid`; the rights are
+    the publication's (owner or admin)."""
+    session = app.repo.get(session_id)
+    if session is None:
+        raise HTTPException(404, "Session not found")
+    check_may_publish(app, session)
+    if not _RID.match(rid):
+        raise HTTPException(400, "Not a reader id")
+    row = app.repo.live_publication(session_id)
+    if row is None:
+        raise HTTPException(404, "This meeting is not published")
+    return session, row
+
+
+def _reader_name(app: AppContext, session_id: str, rid: str) -> str:
+    """The name on this reader's newest comment (without the " (reader)" the author line adds),
+    "" when they wrote none."""
+    mine = [
+        c
+        for c in app.repo.list_comments(session_id)
+        if c.author_id == live_publications.READER_PREFIX + rid
+    ]
+    if not mine:
+        return ""
+    name = max(mine, key=lambda c: c.updated_at).author
+    return name.removesuffix(_READER_SUFFIX).strip()
+
+
+def block_reader(
+    app: AppContext, session_id: str, rid: str, *, hide: bool = False
+) -> tuple[Session, dict]:
+    """Turn comments off for one reader (`rid`) of the meeting's live publication: from now
+    on the bridge drops their ops. With `hide`, every comment of theirs is hidden from the other
+    readers too (`comments.hide`, one history line each); without, what they wrote stays as it
+    is. Saying it again changes nothing (but `hide` still hides what is not hidden). Returns the
+    meeting and the row. The `rid` is a browser profile's, not a person's: this is moderation,
+    not access control (docs/publishing.md)."""
+    from . import comments
+    from .shared_notes import unrestricted
+
+    session, row = _blocked_target(app, session_id, rid)
+    entry = (row.get("blocked_readers") or {}).get(rid)
+    if not (entry and entry.get("on")):
+        name = _reader_name(app, session_id, rid) or (entry or {}).get("name", "")
+        row = app.repo.set_blocked_reader(row["id"], rid, True, _now().isoformat(), name) or row
+        who = access.principal()
+        history.log(
+            app,
+            session_id,
+            "reader_blocked",
+            publication=row["id"],
+            rid=rid,
+            name=name,
+            by=who.name if who else "",
+        )
+        live_publications.row_changed(app, row)
+    if hide:
+        with unrestricted():
+            for c in app.repo.list_comments(session_id):
+                if c.author_id == live_publications.READER_PREFIX + rid and not c.deleted:
+                    comments.hide(app, session_id, c.id)
+    return session, row
+
+
+def unblock_reader(app: AppContext, session_id: str, rid: str) -> tuple[Session, dict]:
+    """Turn comments on again for a reader. Comments hidden when they were blocked stay
+    hidden: the owner shows them again one by one."""
+    session, row = _blocked_target(app, session_id, rid)
+    entry = (row.get("blocked_readers") or {}).get(rid)
+    if entry and entry.get("on"):
+        name = str(entry.get("name") or "")
+        row = app.repo.set_blocked_reader(row["id"], rid, False, _now().isoformat(), name) or row
+        who = access.principal()
+        history.log(
+            app,
+            session_id,
+            "reader_unblocked",
+            publication=row["id"],
+            rid=rid,
+            name=name,
+            by=who.name if who else "",
+        )
+        live_publications.row_changed(app, row)
+    return session, row
 
 
 def sweep_expired(app: AppContext) -> int:

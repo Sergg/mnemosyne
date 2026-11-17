@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import sys
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -15,7 +16,7 @@ from fastapi import Request, WebSocket
 from .. import access
 from ..audio.capture import RecordingSession
 from ..audio.echo_cancel import EchoCancelManager
-from ..config import Settings
+from ..config import Settings, hosts_team
 from ..events import EventBus
 from ..jobs import JobManager
 from ..search.index import VectorIndex
@@ -23,6 +24,7 @@ from ..services import ours
 from ..services.awake import KeepAwake
 from ..services.calendar_service import CalendarService, calendar_source
 from ..services.link import LinkService, RoomsLink
+from ..services.main_computer import MainComputer, MainComputerStore
 from ..services.meeting_types import available_types
 from ..services.model_service import ModelService
 from ..services.pairing import PairingService
@@ -32,6 +34,7 @@ from ..services.storage_service import StorageService
 from ..services.summarization_service import SummarizationService
 from ..services.sync_peers import SyncPeerStore, dial_all
 from ..services.team_host import TeamHost
+from ..services.tunnel_listener import TunnelListener
 from ..services.users import UserService
 from ..storage.sqlite import SessionRepository, import_json_sessions
 
@@ -96,6 +99,8 @@ class AppContext:
     # A team server's per-person calendars (calendar_for), by ICS link.
     person_calendars: dict = field(default_factory=dict)
     team_host: TeamHost = field(default_factory=lambda: TeamHost())
+    # Where the link sidecar brings tunnelled connections in (services/tunnel_listener.py).
+    tunnel: TunnelListener = field(default_factory=lambda: TunnelListener())
     awake: KeepAwake = field(default_factory=lambda: KeepAwake())  # services/awake.py
     app: Any = None  # the FastAPI app, for the team listener (set by api/app.py)
     recovered: list = field(default_factory=list)  # RecoveredRecording, since this start
@@ -119,7 +124,24 @@ class AppContext:
     # services/live_publications.py Bridges: each live hosted publication's room on its host
     # (VERSION, THREADS, META). Inert while `live_bridges.enabled` is off (tests, conftest).
     live_bridges: Any = None
+    # services/record_sealer.py RecordSealer: seals a meeting the app changed after it was quiet
+    # for a minute. Its loop runs only while `record_sealer.interval` > 0 (tests set 0 and tick).
+    record_sealer: Any = None
     person: Any = None  # services/person.py PersonKeys: this person's signing key
+    # The main computer this one uses, as the desktop shell said (services/main_computer.py);
+    # made on first use when not given.
+    main_store: MainComputerStore | None = None
+    # services/handoff.py: recordings other computers handed to this one, by hand-off id.
+    handoffs: Any = None
+    # services/satellite.py: recordings this computer makes for its main computer (streamed
+    # there, or waiting in <data_dir>/outbox); made on first use.
+    satellite: Any = None
+    # services/team_member.py TeamMember: this computer in a team another computer hosts
+    # (<data_dir>/team.json), dialed through the link sidecar; set by build().
+    team_member: Any = None
+    # services/team_move.py TeamMoves: meetings recorded here for that team, moved there once
+    # their work is done (<data_dir>/team_moves.json); set by build().
+    team_moves: Any = None
 
     def __post_init__(self) -> None:
         self.summarizer.name_source = self.known_names
@@ -132,6 +154,22 @@ class AppContext:
         from ..services import notes_summary
 
         notes_summary.register()
+        self.follow_hosting()
+
+    def follow_hosting(self, *, adopt: bool = False) -> None:
+        """New meetings by unrestricted callers belong to the owner while this computer hosts a
+        team (`repo.host_owner`), and to nobody otherwise. `adopt`: at startup, also give the
+        owner the meetings that came without one (from an older peer); one UPDATE, `shared_from`
+        ones left alone. Never raises."""
+        owner = self.settings.team_owner_id if hosts_team(self.settings) else ""
+        self.repo.host_owner = owner
+        if adopt and owner and not self.locked:
+            try:
+                n = self.repo.adopt_unowned(owner)
+                if n:
+                    logger.info("Gave %d meetings without an owner to the host's owner", n)
+            except Exception:
+                logger.warning("Could not adopt meetings without an owner", exc_info=True)
 
     def _summary_changed(self, session_id: str) -> None:
         """The repository wrote a meeting's summary (from any thread): its notes' Summary
@@ -228,6 +266,16 @@ class AppContext:
         ]
 
     @property
+    def main_computer(self) -> MainComputer | None:
+        """The main computer this one uses (url, token, name), or None: this is one."""
+        return self.main_computer_store().get()
+
+    def main_computer_store(self) -> MainComputerStore:
+        if self.main_store is None:
+            self.main_store = MainComputerStore(self.settings.data_dir / "main_computer.json")
+        return self.main_store
+
+    @property
     def file_key(self) -> bytes | None:
         """Key for encrypted audio files (None when encryption is off or locked)."""
         from ..storage.crypto import derive
@@ -239,6 +287,10 @@ class AppContext:
         from ..storage.crypto import SystemKeyStore, derive, key_check
 
         settings.data_dir.mkdir(parents=True, exist_ok=True)
+        if sys.platform == "darwin":  # recorders (the capture sidecar) log beside the backend's
+            from ..audio import coreaudio
+
+            coreaudio.configure(settings.data_dir)
         from ..services.backup import apply_path_rebase, apply_pending_restore
 
         apply_pending_restore(settings)  # before the database (and its key check) is opened
@@ -281,7 +333,7 @@ class AppContext:
             index=VectorIndex(repo, settings),
             pairing=PairingService(settings.data_dir / "paired_devices.json"),
             users=UserService(settings.data_dir / "users.json"),
-            link=LinkService(settings.data_dir, int(os.environ.get("MNEMOSYNE_BIND_PORT", "8008"))),
+            link=LinkService(settings.data_dir, 0),  # the port: the tunnel listener's, at start
             rooms_link=_rooms_link(settings),
             sync_peers=SyncPeerStore(settings.data_dir / "sync_peers.json"),
             jobs=JobManager(
@@ -296,6 +348,14 @@ class AppContext:
                 },
             ),
         )
+
+        def seal_erasure(session_id: str, by: str, reason: str, log) -> None:
+            from ..services.records import seal_erasure as seal_the_erasure
+
+            seal_the_erasure(ctx, session_id, by=by, reason=reason, deletion=log)
+
+        # Audio is deleted only after the erasure is sealed (services/records.py seal_erasure).
+        ctx.storage.before_erase = seal_erasure
         from ..services.person import PersonKeys
 
         ctx.person = PersonKeys(
@@ -309,6 +369,7 @@ class AppContext:
         from ..services.sync_service import SyncService
 
         ctx.sync = SyncService(ctx)  # also names this machine in version vectors
+        ctx.follow_hosting(adopt=True)  # strays from an older peer
         from ..services.share_announce import ShareAnnouncer
 
         ctx.share_announce = ShareAnnouncer(ctx)
@@ -322,6 +383,9 @@ class AppContext:
 
         ctx.live_watcher = Watcher(ctx)
         ctx.live_bridges = Bridges(ctx)
+        from ..services.record_sealer import RecordSealer
+
+        ctx.record_sealer = RecordSealer(ctx)
 
         # The sidecar's listeners are new each start: dial the sync peers and the contacts'
         # machines again, then pull.
@@ -334,6 +398,26 @@ class AppContext:
             ctx.share_pull.wake()
 
         ctx.link.on_ready.append(redial)
+        from ..services.team_member import TeamMember
+
+        ctx.team_member = TeamMember.build(ctx)
+        ctx.link.on_ready.append(ctx.team_member.redial)  # its dial port is new too
+        from ..services.team_move import TeamMoves
+
+        ctx.team_moves = TeamMoves(ctx)
+
+        async def kick_moves() -> None:
+            """The team may be reachable again: waiting meetings go, once the team's own hook
+            (they run side by side) has dialed it, so a move does not dial it a second time."""
+            if not ctx.team_moves.store.pending:
+                return
+            for _ in range(100):
+                if ctx.team_member.listen or not ctx.team_member.joined:
+                    break
+                await asyncio.sleep(0.1)
+            ctx.team_moves.kick()
+
+        ctx.link.on_ready.append(kick_moves)
         return ctx
 
     async def apply_settings(self, settings: Settings) -> None:
@@ -342,6 +426,7 @@ class AppContext:
 
         before = self.settings
         self.settings = settings
+        self.follow_hosting()
         if supervision.enabled(settings) and (
             not supervision.enabled(before) or settings.review_phrases != before.review_phrases
         ):
@@ -377,11 +462,25 @@ class AppContext:
         return self.jobs.submit("supervision_scan", run)
 
     async def apply_remote_access(self) -> None:
+        """Run the link sidecar while remote access is on. It forwards tunnelled connections to
+        the tunnel listener, never to the main port: without the listener it is not started
+        (fail closed, the reason in its status)."""
+        from ..services.link import LinkStatus
+
         relays = ours.relays(self.settings)
-        if self.link.active and (not self.settings.remote_access or relays != self.link.relays):
+        moved = self.link.active and self.link.port != self.tunnel.port  # the listener restarted
+        if self.link.active and (
+            not self.settings.remote_access or relays != self.link.relays or moved
+        ):
             await self.link.stop()
         self.link.relays = relays
         if self.settings.remote_access and not self.link.active:
+            try:
+                self.link.port = await self.tunnel.ensure(self.app)
+            except RuntimeError as e:
+                logger.warning("Remote access not started: %s", e)
+                self.link.status = LinkStatus(error=f"remote access could not start: {e}")
+                return
             self.link.start()
 
     async def ensure_rooms(self) -> RoomsLink:
@@ -401,15 +500,22 @@ class AppContext:
         busy |= {j.session_id for j in self.jobs.list(active_only=True) if j.session_id}
         return busy
 
-    def run_retention(self):
+    def _retention_pass(self):
+        """What the retention pass does: (days, sessions to leave alone), or None when off. Taken
+        on the event loop, so the busy set is current when the pass starts."""
         days = self.settings.audio_retention_days
         if days <= 0:
             return None
         from ..services.records import protected_ids
 
-        keep = self.busy_sessions() | protected_ids(self)  # never records or held meetings
-        result = self.storage.cleanup(days, busy=keep)
-        if result.sessions:
+        return days, self.busy_sessions() | protected_ids(self)  # never records or held meetings
+
+    def run_retention(self):
+        plan = self._retention_pass()
+        return self._retained(self.storage.cleanup(plan[0], busy=plan[1]) if plan else None)
+
+    def _retained(self, result):
+        if result is not None and result.sessions:
             logger.info(
                 "Retention: removed audio from %d session(s), %d bytes",
                 len(result.sessions),
@@ -424,7 +530,13 @@ class AppContext:
     async def _retention_loop(self, interval_seconds: float) -> None:
         while True:
             try:
-                self.run_retention()
+                plan = self._retention_pass()
+                # In a thread: each deletion seals its erasure first, which hashes the audio.
+                self._retained(
+                    await asyncio.to_thread(self.storage.cleanup, plan[0], busy=plan[1])
+                    if plan
+                    else None
+                )
             except Exception:
                 logger.exception("Audio retention pass failed")
             try:
@@ -466,7 +578,11 @@ class AppContext:
         me = access.user_id()
         if any(j.kind == "digest" and j.owner_id == me for j in self.jobs.list(active_only=True)):
             return None
-        if not any(s.summary.strip() for s in self.repo.sessions_between(*week)):
+        from ..services import host_scope
+
+        with host_scope.owner_digest(self):  # his digest: vault scope
+            due = any(s.summary.strip() for s in self.repo.sessions_between(*week))
+        if not due:
             return None
         logger.info("Scheduled digest for %s %s", range_label(*week), me)
         return self.jobs.submit("digest", make_digest(self, *week))
@@ -562,6 +678,13 @@ class AppContext:
             return None
         return self.jobs.submit("backup", backup_runner(self, prune_after=True))
 
+    async def _start_satellite(self) -> None:
+        """Only when something waits (or a main computer is set): most computers never use it."""
+        from ..services import satellite
+
+        if self.main_computer is not None or (self.settings.data_dir / "outbox").is_dir():
+            await satellite.service(self).ready()
+
     async def _try(self, what: str, step) -> None:
         """One startup step: a failure is logged and reported (/api/system), never fatal. The
         app must come up (to record, to show what went wrong) even if a side service cannot."""
@@ -601,6 +724,7 @@ class AppContext:
         apply_path_rebase(self.repo, self.settings)  # a restore from another machine
         self.keystore.set(master)
         self.master_key, self.locked = master, False
+        self.follow_hosting(adopt=True)
         try:
             self.person.ensure()
         except Exception:
@@ -624,6 +748,11 @@ class AppContext:
         await self._try("Resetting unfinished transcriptions", reset_transcribing)
         # First, so retention and the index never see a half-finished recording.
         await self._try("Recovering interrupted recordings", lambda: recover_interrupted(self))
+        await self._try("Recordings waiting for the main computer", self._start_satellite)
+        if self.team_member is not None and self.team_member.joined:
+            await self._try("The team this computer is in", self.team_member.startup)
+        if self.team_moves is not None:
+            await self._try("Meetings waiting to move to the team", self.team_moves.start)
         if self.settings.echo_cancel:
             await self._try("Echo cancellation", self._start_echo)
         self._retention_task = asyncio.create_task(self._retention_loop(retention_interval))
@@ -654,6 +783,8 @@ class AppContext:
         await self._try("Live publications", self.live_watcher.start)
         # Their rooms: a bridge for each live hosted publication recorded here.
         await self._try("Live publication rooms", self.live_bridges.resume)
+        # Records: a meeting the app changed is sealed once it has been quiet.
+        await self._try("Record sealer", self.record_sealer.start)
 
     async def _reconcile_tasks(self) -> None:
         from ..services import task_links, task_migration
@@ -740,9 +871,14 @@ class AppContext:
             await self.share_pull.stop()
         if self.live_watcher is not None:  # before the jobs: it submits publish jobs
             await self.live_watcher.stop()
+        if self.record_sealer is not None:
+            await self.record_sealer.stop()
         if self.live_bridges is not None:  # the rooms stay on their hosts
             await self.live_bridges.shutdown()
+        if self.team_member is not None:  # before the sidecar stops: hang up on the team
+            await self.team_member.shutdown()
         await self.link.stop()
+        await self.tunnel.stop()
         await self.rooms_link.stop()
         await self.index.stop()
         for task in (
@@ -758,6 +894,10 @@ class AppContext:
             if task is not None:
                 task.cancel()
         await self.echo.stop()
+        if self.satellite is not None:  # a recording for the main computer waits in the outbox
+            await self.satellite.shutdown()
+        if self.team_moves is not None:  # before the jobs: a move may be waiting on one
+            await self.team_moves.stop()
         await self.jobs.shutdown()
         await self.models.unload()
         from ..services import guest_notes, shared_notes

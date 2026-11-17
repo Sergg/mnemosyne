@@ -94,6 +94,19 @@ export type Thread = S['Thread'];
 export type PhoneLink = S['PhoneLink'];
 export type PairingCode = S['PairingCode'];
 export type PairedDevice = S['PairedDeviceInfo'];
+export type PrepareResult = S['PrepareResponse'];
+export type ConnectedDevice = S['ConnectedDevice'];
+export type SystemRole = S['SystemRole'];
+export type SatelliteStatus = S['SatelliteStatus'];
+export type SatelliteRecording = S['SatelliteRecording'];
+export type SatelliteStartResponse = S['SatelliteStartResponse'];
+export type SatelliteStopResponse = S['SatelliteStopResponse'];
+export type OutboxEntry = S['OutboxEntry'];
+export type JoinedStatus = S['JoinedStatus'];
+export type JoinResponse = S['JoinResponse'];
+export type PendingMove = S['PendingMoveInfo'];
+export type MovedMeeting = S['MovedMeetingInfo'];
+export type MovesStatus = S['MovesStatus'];
 export type RemoteAccess = S['RemoteAccess'];
 export type SyncStatus = S['SyncStatus'];
 export type SyncPeerStatus = S['SyncPeerStatus'];
@@ -198,7 +211,7 @@ export type BackendEvent =
       type: 'capture_health';
       session_id: string;
       device_id: number;
-      state: 'stopped' | 'stalled' | 'ok';
+      state: 'stopped' | 'stalled' | 'silent' | 'ok';
       message: string;
     };
 

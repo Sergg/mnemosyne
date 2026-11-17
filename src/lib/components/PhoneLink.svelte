@@ -1,9 +1,12 @@
 <script lang="ts">
-	import { createPairingCode, getPhoneLink, listPairedDevices, removePairedDevice } from '$lib/api/backend.js';
+	import { codeLength, until } from '$lib/app/codeLength.svelte.js';
+	import CodeLength from './CodeLength.svelte';
+	import { createPairingCode, getPhoneLink, listPairedDevices } from '$lib/api/backend.js';
+	import { devicesState } from '$lib/stores/devices.svelte.js';
 	import type { PairedDevice, PairingCode, PhoneLink } from '$lib/types/index.js';
 
-	/** Saved settings this depends on: the phone address and whether an API token is set. */
-	let { phoneUrl = '', tokenSet = false }: { phoneUrl?: string; tokenSet?: boolean } = $props();
+	/** The saved phone address. Pairing a phone makes the API token it needs. */
+	let { phoneUrl = '' }: { phoneUrl?: string } = $props();
 
 	let link = $state<PhoneLink | null>(null);
 	let devices = $state<PairedDevice[]>([]);
@@ -22,7 +25,7 @@
 	}
 
 	$effect(() => {
-		void [phoneUrl, tokenSet];
+		void phoneUrl;
 		getPhoneLink()
 			.then((l) => {
 				link = l;
@@ -61,6 +64,7 @@
 				devices = now;
 				justPaired = added.name;
 				code = null;
+				void devicesState.load();
 			}
 		}, 2000);
 		return () => clearInterval(timer);
@@ -71,23 +75,12 @@
 		justPaired = '';
 		chosen = 0;
 		try {
-			code = await createPairingCode();
+			code = await createPairingCode('phone', codeLength.minutes);
 		} catch (e) {
 			error = e instanceof Error ? e.message : 'Could not create a pairing code';
 		}
 	}
 
-	async function remove(d: PairedDevice) {
-		try {
-			await removePairedDevice(d.id);
-			devices = devices.filter((x) => x.id !== d.id);
-		} catch (e) {
-			error = e instanceof Error ? e.message : 'Could not remove the device';
-		}
-	}
-
-	const when = (iso: string) => new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
-	const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 </script>
 
 {#if link}
@@ -100,6 +93,7 @@
 					onclick={showCode}
 					class="px-3 py-1.5 text-xs rounded bg-gray-800 hover:bg-gray-700 border border-gray-700 text-gray-200"
 				>{code ? 'New pairing code' : 'Pair a phone'}</button>
+				<CodeLength />
 				{#if justPaired}<span class="text-xs text-green-400">Paired: {justPaired}</span>{/if}
 				{#if error}<span class="text-xs text-red-400">{error}</span>{/if}
 			</div>
@@ -116,23 +110,10 @@
 						>{u}</button>
 					{/each}
 					{#if code}
-						<p class="text-gray-600">Works once, until {clock(code.expires_at)}. The phone gets its own key; the API token stays here.</p>
+						<p class="text-gray-600">Works once, until {until(code.expires_at)}. The phone gets its own key; the API token stays here.</p>
 					{/if}
 				</div>
 			</div>
-		{/if}
-		{#if link.pairing && devices.length}
-			<h4 class="text-sm font-medium text-gray-300 pt-2">Paired devices</h4>
-			<ul class="space-y-1 text-xs max-w-md" aria-label="Paired devices">
-				{#each devices as d (d.id)}
-					<li class="flex items-center gap-3">
-						<span class="text-gray-300">{d.name}</span>
-						<span class="text-gray-500">{d.kind === 'desktop' ? 'computer' : 'phone'}</span>
-						<span class="text-gray-600">paired {when(d.created_at)}{d.last_seen_at ? `, last used ${when(d.last_seen_at)}` : ''}</span>
-						<button onclick={() => remove(d)} class="ml-auto text-gray-500 hover:text-red-400">Remove</button>
-					</li>
-				{/each}
-			</ul>
 		{/if}
 	</div>
 {/if}

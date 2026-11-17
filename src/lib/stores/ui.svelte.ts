@@ -1,7 +1,7 @@
 /** App-level view state shared by the shell components. */
 export type Tab = 'recording' | 'transcript' | 'summary' | 'notes' | 'export';
 export type BackendStatus = 'checking' | 'connected' | 'unreachable';
-export type SettingsTab = 'general' | 'recording' | 'transcription' | 'ai' | 'notes';
+export type SettingsTab = 'general' | 'recording' | 'transcription' | 'ai' | 'notes' | 'devices';
 export type ShellStage = 'installing' | 'starting' | 'ready' | 'error' | null;
 
 /** What the main area shows when no meeting is open (an open meeting always wins). */
@@ -26,8 +26,9 @@ class UiState {
   importRequest = $state(0); // bumped to open the sidebar's file picker
   /** Meetings are encrypted and the key is missing: show the unlock screen. */
   locked = $state(false);
-  /** Recording needs a word on consent first (the server's require_consent, team mode). */
-  consentAsk = $state<{ fresh: boolean } | null>(null);
+  /** Recording needs a word on consent first (the server's require_consent, team mode). `moveId`: not a
+   * recording but a meeting waiting to move to the team, which asks how its people agreed. */
+  consentAsk = $state<{ fresh: boolean; moveId?: string } | null>(null);
   /** a team server and this browser is not signed in: show the sign-in screen. */
   signIn = $state(false);
   signInError = $state('');

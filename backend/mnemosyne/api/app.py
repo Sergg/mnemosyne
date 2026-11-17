@@ -18,6 +18,7 @@ from .routes.bookmarks import router as bookmarks_router
 from .routes.calendar import router as calendar_router
 from .routes.clips import router as clips_router
 from .routes.comments import router as comments_router
+from .routes.connections import router as connections_router
 from .routes.contacts import router as contacts_router
 from .routes.demo import router as demo_router
 from .routes.devices import router as devices_router
@@ -27,6 +28,7 @@ from .routes.export import router as export_router
 from .routes.external_notes import router as external_notes_router
 from .routes.glossary import router as glossary_router
 from .routes.guest_notes import router as guest_notes_router
+from .routes.handoff import router as handoff_router
 from .routes.history import router as history_router
 from .routes.integrations import router as integrations_router
 from .routes.jobs import router as jobs_router
@@ -42,6 +44,7 @@ from .routes.people import router as people_router
 from .routes.publishing import router as publishing_router
 from .routes.record import router as record_router
 from .routes.records import router as records_router
+from .routes.satellite import router as satellite_router
 from .routes.search import router as search_router
 from .routes.segments import router as segments_router
 from .routes.sessions import router as sessions_router
@@ -56,6 +59,7 @@ from .routes.sync import router as sync_router
 from .routes.system import router as system_router
 from .routes.tasks import router as tasks_router
 from .routes.team import router as team_router
+from .routes.team_member import router as team_member_router
 from .routes.topics import router as topics_router
 from .routes.users import router as users_router
 from .websocket import router as ws_router
@@ -74,7 +78,7 @@ def create_app(settings: Settings | None = None, keystore=None) -> FastAPI:
             watching[1].cancel()
         await ctx.shutdown()
 
-    app = FastAPI(title="Mnemosyne Backend", version="0.30.0", lifespan=lifespan)
+    app = FastAPI(title="Mnemosyne Backend", version="0.32.0", lifespan=lifespan)
     app.state.ctx = ctx
     app.add_middleware(
         CORSMiddleware,
@@ -129,6 +133,10 @@ def create_app(settings: Settings | None = None, keystore=None) -> FastAPI:
     app.include_router(topics_router)
     app.include_router(mobile_router)
     app.include_router(pairing_router)
+    app.include_router(connections_router)
+    app.include_router(handoff_router)
+    app.include_router(satellite_router)
+    app.include_router(team_member_router)
     app.include_router(contacts_router)
     app.include_router(demo_router)
     app.include_router(sync_router)

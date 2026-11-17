@@ -10,7 +10,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
-from ... import access
+from ... import access, config
 from ...models.sync import (
     SyncChanges,
     SyncClash,
@@ -30,12 +30,15 @@ from ...models.sync import (
     SyncStatus,
 )
 from ...services import contacts, notes_media, sync_peers
+from ...services.pairing_prep import PairingUnavailable
 from ...services.person import PersonKeys
 from ...services.sync_peers import SyncPairingError, SyncPeer
+from ..auth import require_owner_channel
 from ..context import AppContext, get_ctx
 
 logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/api/sync", tags=["sync"])
+# Personal: on a computer that hosts a team only its owner (api/auth.py require_owner_channel).
+router = APIRouter(prefix="/api/sync", tags=["sync"], dependencies=[Depends(require_owner_channel)])
 ADMIN = [Depends(access.require_admin)]
 
 
@@ -99,7 +102,10 @@ def _status(ctx: AppContext) -> SyncStatus:
 
 
 def _no_team(ctx: AppContext) -> None:
-    if ctx.settings.team_mode:
+    """Library sync is personal: refused on a dedicated team server, open on a computer that
+    hosts a team (to its owner, the router's guard), which serves only the owner's own meetings
+    (services/sync_service.py)."""
+    if not config.personal_allowed(ctx.settings):
         raise HTTPException(409, "Library sync is for personal computers, not a team server")
 
 
@@ -175,6 +181,8 @@ async def pair(body: SyncPairRequest, ctx: AppContext = Depends(get_ctx)):
     outcome: dict = {}
     try:
         peer = await sync_peers.pair_with_invite(ctx, body.invite, body.name, outcome=outcome)
+    except PairingUnavailable as e:  # no sidecar, or it did not start: a conflict, not a bad invite
+        raise HTTPException(status_code=409, detail=str(e)) from e
     except SyncPairingError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     return SyncPairResponse(peer=_info(peer), person_error=outcome.get("person_error"))
@@ -240,8 +248,10 @@ async def get_media(
 ):
     """The bytes of an image of a meeting's notes (the document only carries its row), for the
     computer that synced the meeting. Decrypted here; the caller seals them when it encrypts.
-    404 when the bytes are not here."""
+    404 when the bytes are not here, and for a meeting sync does not carry (a team member's)."""
     _sync_peer(request, ctx)
+    if not await asyncio.to_thread(ctx.sync.carries, session_id):
+        raise HTTPException(404, "No such image")
     try:
         data = await asyncio.to_thread(notes_media.read, ctx, session_id, sha256)
     except (FileNotFoundError, ValueError) as e:

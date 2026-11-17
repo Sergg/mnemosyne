@@ -7,7 +7,8 @@ watch it:
 
 - The app is gone and nothing is going on: shut down.
 - The app is gone while jobs run (a transcription, a summary): finish them, then shut down.
-- The app is gone during a recording: keep recording for ORPHAN_GRACE, so that a relaunched app
+- The app is gone during a recording (this computer's own, or one it makes for its main
+  computer: services/satellite.py): keep recording for ORPHAN_GRACE, so that a relaunched app
   picks the recording up (it attaches with POST /api/system/attach and shows it), and say so in
   a desktop notification: nothing records unseen. When nobody comes back, stop and save the
   recording the way Stop does, then shut down.
@@ -26,8 +27,9 @@ import os
 import signal
 import time
 from collections.abc import Callable
-from pathlib import Path
 from typing import TYPE_CHECKING
+
+import psutil
 
 if TYPE_CHECKING:
     from .context import AppContext
@@ -46,26 +48,27 @@ ORPHAN_GRACE = 15 * 60.0  # seconds a recording goes on without the app
 RECORDING_JOBS = ("live", "copilot")
 
 
-def start_time(pid: int) -> int | None:
-    """When a process started (clock ticks since boot), to tell it from a later process that
+def start_time(pid: int) -> float | None:
+    """When a process started (seconds since the epoch), to tell it from a later process that
     reuses its pid. None when there is no such process."""
     try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-    except OSError:
+        return psutil.Process(pid).create_time()
+    except (psutil.Error, OSError):
         return None
-    # The command name (field 2) may contain spaces and parentheses; the rest follows the last ")".
-    fields = stat.rsplit(")", 1)[1].split()
-    try:
-        return int(fields[19])  # field 22 of the whole line
-    except (IndexError, ValueError):
-        return None
+
+
+def same_start(a: float | None, b: float | None) -> bool:
+    """Whether two start_time() readings are of the same process. The reading is the boot time
+    plus the start in clock ticks, and the boot time moves by a second when the clock is
+    adjusted, so equal means within a second (a reused pid starts later than that)."""
+    return a is not None and b is not None and abs(a - b) < 1.5
 
 
 def _ours(pid: int) -> bool:
     """Whether the process runs as the user this backend runs as."""
     try:
-        return Path(f"/proc/{pid}").stat().st_uid == os.getuid()
-    except OSError:
+        return psutil.Process(pid).uids().effective == os.getuid()
+    except (psutil.Error, OSError):
         return False
 
 
@@ -148,7 +151,7 @@ class AppWatch:
         return True
 
     def app_alive(self) -> bool:
-        return self._started is not None and start_time(self.pid) == self._started
+        return same_start(start_time(self.pid), self._started)
 
     async def run(self) -> None:
         while not self.done:
@@ -175,8 +178,10 @@ class AppWatch:
             for s, r in self.ctx.active_recordings.items()
             if r.is_recording and not (serving and is_browser(r))  # a teammate's goes on
         ]
+        sat = self.ctx.satellite
+        for_main = sat is not None and sat.active is not None and not sat.active.stopping
         now = self._clock()
-        if recording:
+        if recording or for_main:
             if self.orphaned_since is None:
                 self.orphaned_since = now
                 minutes = round(self.grace / 60)
@@ -195,7 +200,7 @@ class AppWatch:
             if now - self.orphaned_since < self.grace:
                 return
             logger.warning("Nobody came back for the recording; stopping and saving it")
-            await self._save(recording)
+            await self._save(recording, for_main)
             await asyncio.to_thread(
                 self._notify,
                 "Mnemosyne saved the recording",
@@ -226,12 +231,20 @@ class AppWatch:
         self.done = True
         self._exit()
 
-    async def _save(self, session_ids: list[str]) -> None:
+    async def _save(self, session_ids: list[str], for_main: bool = False) -> None:
         from .routes.audio import stop_active
 
         for session_id in session_ids:
             job, _ = await stop_active(self.ctx, session_id, transcribe=False, reason="app_gone")
             await self.ctx.jobs.wait(job.id)
+        if for_main:
+            # Stopped as Stop does: the main computer gets it (streamed, or from the outbox).
+            from fastapi import HTTPException
+
+            try:
+                await self.ctx.satellite.stop()
+            except HTTPException:
+                pass  # stopped meanwhile
 
 
 def watch_app(ctx: AppContext) -> tuple[AppWatch, asyncio.Task] | None:

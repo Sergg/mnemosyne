@@ -9,6 +9,7 @@ tests/fake_guest_room.py's FakeRoomHost (the room routes and its WebSocket) besi
 (`live` fixture); readers are GuestClients holding the link's key."""
 
 import asyncio
+import base64
 import hashlib
 import json
 import time
@@ -388,6 +389,56 @@ async def test_it_runs_as_the_owner_on_a_team_server(ctx, host, seals, watcher, 
     assert host.version == 2
 
 
+async def test_on_a_hosting_computer_its_owner_updates_with_the_switch_off(
+    ctx, host, seals, watcher, clock
+):
+    """A meeting with no owner (made before hosting) is the host's owner's, who needs no
+    `allow_publishing` (docs/plans/2026-11-09-team-hosting.md I15)."""
+    from mnemosyne import access
+
+    corey = ctx.users.add("Corey", "corey@example.org", access.ADMIN)
+    s = _meeting(ctx)
+    await _first(ctx, s.id)
+    ctx.settings.team_mode = True
+    ctx.settings.team_owner_id = corey.id
+    assert not ctx.settings.allow_publishing
+    watcher.start()
+    ctx.repo.update_fields(s.id, summary="Ana Lopez and Bo decided to ship Monday.")
+    await _at(watcher, clock, 0)
+    (job,) = await _at(watcher, clock, 11)
+    assert job.status == "completed", job.error
+    assert job.owner_id == corey.id
+    assert host.version == 2
+
+
+async def test_on_a_hosting_computer_a_members_meeting_updates_only_when_the_team_may(
+    ctx, host, seals, watcher, clock
+):
+    from mnemosyne import access
+
+    corey = ctx.users.add("Corey", "corey@example.org", access.ADMIN)
+    ann = ctx.users.add("Ann Owner", "ann@example.org", access.MEMBER)
+    s = _meeting(ctx, owner_id=ann.id)
+    token = access.current.set(access.Principal(ann.id, ann.name, ann.role))
+    try:
+        await _first(ctx, s.id)
+    finally:
+        access.current.reset(token)
+    ctx.settings.team_mode = True
+    ctx.settings.team_owner_id = corey.id
+    watcher.start()
+    ctx.repo.update_fields(s.id, summary="Ana Lopez and Bo decided to ship Monday.")
+    for t in (0, 11, 100, 111):
+        assert await _at(watcher, clock, t) == []  # the switch is off: not even for the owner
+    assert host.version == 1
+    ctx.settings.allow_publishing = True
+    ctx.repo.update_fields(s.id, summary="Ana Lopez and Bo decided to ship Tuesday.")
+    await _at(watcher, clock, 200)
+    (job,) = await _at(watcher, clock, 211)
+    assert job.status == "completed", job.error
+    assert job.owner_id == ann.id and host.version == 2
+
+
 async def test_a_change_while_the_backend_was_down_is_caught_up_at_start(
     ctx, host, seals, watcher, clock
 ):
@@ -641,7 +692,10 @@ async def test_a_publish_sends_version_with_the_manifest_sha(ctx, live, seals):
     # The room's snapshot is a signed THREADS (empty until task 11), posted before the join.
     (snapshot,) = [b for _, p, _, b in live.rooms.calls if p == f"/live/{room}/snapshot"]
     kind, body = plf.open_signed(row["key"], room, snapshot, _sign_pub(row))
-    assert (kind, body) == (plf.Kind.THREADS, {"threads": [], "pending": {}, "at": body["at"]})
+    assert (kind, body) == (
+        plf.Kind.THREADS,
+        {"threads": [], "pending": {}, "blocked": [], "at": body["at"]},
+    )
     # The reader joined late: from the log, the join's META, then version 1 (queued before the
     # bridge was in the room; readers ignore a version they show already).
     frames = await _until(
@@ -650,7 +704,7 @@ async def test_a_publish_sends_version_with_the_manifest_sha(ctx, live, seals):
     )
     assert frames[0] == (
         plf.Kind.META,
-        {"follow": True, "comments": False, "at": frames[0][1]["at"]},
+        {"follow": True, "comments": False, "notes": False, "at": frames[0][1]["at"]},
     )
     assert frames[1][0] is plf.Kind.VERSION and frames[1][1]["version"] == 1
 
@@ -763,6 +817,25 @@ async def test_unpublish_deletes_the_room_after_the_publication(ctx, live, seals
     assert not lp._room_file(ctx, row["id"]).exists()
 
 
+async def test_replacing_the_link_moves_the_bridge_to_a_new_room(ctx, live, seals):
+    s = _meeting(ctx)
+    await _first(ctx, s.id, comments=True)
+    bridge = await _bridge(ctx, s.id)
+    old_row, old_room = ctx.repo.live_publication(s.id), bridge.room
+
+    class Job(_Job):
+        pass
+
+    await publishing.replace(ctx, s.id, Job())
+    new_row = ctx.repo.live_publication(s.id)
+    assert new_row["id"] != old_row["id"]
+    assert ctx.live_bridges.get(old_row["id"]) is None and not bridge.running
+    assert live.rooms.rooms[old_room].deleted
+    fresh = await _bridge(ctx, s.id)
+    assert fresh.room != old_room and ctx.live_bridges.get(new_row["id"]) is fresh
+    assert live.pub.room == fresh.room  # the host names the new room
+
+
 async def test_retire_deletes_the_room_when_the_pointer_is_already_gone(ctx, live, seals):
     """With the publication (and so its room pointer) gone from the host, retiring still
     deletes the room it knows, and a pointer route answering 404 raises nothing."""
@@ -853,7 +926,11 @@ async def test_heartbeat_and_the_rooms_expiry(ctx, live, seals):
     await bridge.tick(now + lp.META_EVERY + 1)  # the heartbeat
     await _until(lambda: len(metas()) == 2, "the heartbeat")
     assert len(room_expiries()) == 1
-    await bridge.tick(now + lp.EXTEND_EVERY + 1)  # the room's expiry moved; the log pruned
+    # (2 s past the day, not 1: the heartbeat is due when the clock has moved META_EVERY since
+    # the last META, which is exactly EXTEND_EVERY - META_EVERY after the one above, and a sum
+    # of floats near that boundary can come out a few ulps short, which depends on the
+    # machine's uptime: a freshly booted CI runner failed here)
+    await bridge.tick(now + lp.EXTEND_EVERY + 2)  # the room's expiry moved; the log pruned
     assert len(room_expiries()) == 2 and room_expiries()[-1] == room_expiries()[0]
 
     def snapshots():
@@ -866,8 +943,11 @@ async def test_heartbeat_and_the_rooms_expiry(ctx, live, seals):
     await _until(lambda: len(metas()) == 4, "the heartbeat and META after the snapshot")
     await _until(lambda: not bridge.unacked, "the acks")
     assert live.rooms.rooms[room].snapshot_seq > 0
-    # The META after a snapshot is no news: idle, no snapshot follows it.
-    await bridge.tick(now + lp.EXTEND_EVERY + lp.SNAPSHOT_EVERY + 2)
+    # The META after a snapshot is no news: idle, no snapshot follows it, though one is due by
+    # the clock. (The clock here is the real one: the snapshot stamped its META with it, and a
+    # tick a day ahead of that would find a heartbeat due, and send a fifth META.)
+    await bridge.tick(time.monotonic() + lp.SNAPSHOT_EVERY + 2)
+    await asyncio.sleep(0.2)  # (nothing is to arrive: give it the time to)
     assert len(snapshots()) == 2 and len(metas()) == 4
     await reader.close()
 
@@ -1676,4 +1756,301 @@ async def test_turning_moderation_off_sends_the_waiting_threads(ctx, live, seals
     )
     assert frame["pending"] == {ana.rid: ["b" * 12]}
     assert [t["root"]["id"] for t in frame["threads"]] == ["a" * 12]
+    await ana.client.close()
+
+
+# ---- blocking a reader (M4, task 3) ----
+
+
+async def test_a_blocked_reader_is_told_and_nothing_of_theirs_is_written(ctx, live, seals, quick):
+    from mnemosyne.services import publishing
+
+    s, bridge, row, ana = await _room_with_comments(ctx, live)
+    bo = Reader(await _reader(live, ctx, s.id), row, bridge.room)
+    await ana.send(_create("a" * 12, "Ana, before"))
+    await _taken(bridge, 1)
+    publishing.block_reader(ctx, s.id, ana.rid)  # block alone: what she wrote stays
+    for reader in (ana, bo):  # everyone hears the rid, and only her page acts on it
+        frame = await _until(
+            lambda r=reader: (f := r.threads_frame()) and f["blocked"] and f, "THREADS blocked"
+        )
+        assert frame["blocked"] == [ana.rid]
+        assert [t["root"]["id"] for t in frame["threads"]] == ["a" * 12]
+    # Her create, edit and delete are all dropped; nothing changes.
+    await ana.send(_create("b" * 12, "Ana, after", 1))
+    await ana.send(_edit("a" * 12, "Ana, rewritten", 2))
+    await ana.send(_delete("a" * 12, 3))
+    await ana.send(_reply("c" * 12, "a" * 12, "Ana, replying", 4))
+    assert (await _taken(bridge, 5)) == {"applied": 1, "blocked": 4}
+    (c,) = _comments(ctx, s.id)
+    assert c.id == "a" * 12 and c.text == "Ana, before" and not c.deleted
+    # Bo is not affected.
+    await bo.send(_create("d" * 12, "Bo", 5, name="Bo"))
+    await _taken(bridge, 6)
+    assert {c.id for c in _comments(ctx, s.id)} == {"a" * 12, "d" * 12}
+    # A repeated block changes nothing; the row carries it, newest first.
+    publishing.block_reader(ctx, s.id, ana.rid)
+    assert list(ctx.repo.live_publication(s.id)["blocked_readers"]) == [ana.rid]
+    for c in (ana.client, bo.client):
+        await c.close()
+
+
+async def test_block_and_hide_hides_each_comment_and_unblock_keeps_them_hidden(
+    ctx, live, seals, quick
+):
+    from mnemosyne.services import comments, publishing
+    from mnemosyne.services.shared_notes import unrestricted
+
+    s, bridge, row, ana = await _room_with_comments(ctx, live)
+    bo = Reader(await _reader(live, ctx, s.id), row, bridge.room)
+    await ana.send(_create("a" * 12, "Ana one"))
+    await ana.send(_create("b" * 12, "Ana two", 1))
+    await bo.send(_create("c" * 12, "Bo one", 2, name="Bo"))
+    await _taken(bridge, 3)
+    with unrestricted():
+        comments.hide(ctx, s.id, "b" * 12)  # hidden already: untouched by the block
+    hidden_before = ctx.repo.get_comment("b" * 12).hidden_at
+    publishing.block_reader(ctx, s.id, ana.rid, hide=True)
+    by_id = {c.id: c for c in _comments(ctx, s.id)}
+    assert by_id["a" * 12].hidden_at is not None and by_id["b" * 12].hidden_at == hidden_before
+    assert by_id["c" * 12].hidden_at is None  # Bo's stays
+    frame = await _until(
+        lambda: (f := bo.threads_frame()) and f["blocked"] and f, "THREADS after the block"
+    )
+    assert [t["root"]["id"] for t in frame["threads"]] == ["c" * 12]
+    assert frame["blocked"] == [ana.rid]
+    events = ctx.repo.events(s.id)
+    blocked = [e["detail"] for e in events if e["kind"] == "reader_blocked"]
+    assert len(blocked) == 1 and blocked[0]["rid"] == ana.rid and blocked[0]["name"] == "Ana"
+    assert "Ana one" not in json.dumps(blocked)  # the block line never carries a comment's text
+    assert sum(e["kind"] == "comment_hidden" for e in events) == 2  # b was hidden before
+    # Unblock: her ops land again, what was hidden stays hidden, THREADS stops naming her.
+    publishing.unblock_reader(ctx, s.id, ana.rid)
+    frame = await _until(
+        lambda: (f := bo.threads_frame()) and not f["blocked"] and f, "THREADS after the unblock"
+    )
+    assert [t["root"]["id"] for t in frame["threads"]] == ["c" * 12]
+    await ana.send(_create("d" * 12, "Ana, back", 3))
+    await _taken(bridge, 4)
+    assert bridge.outcomes == {"applied": 4}
+    assert ctx.repo.get_comment("a" * 12).hidden_at is not None
+    assert ctx.repo.get_comment("d" * 12).hidden_at is None
+    for c in (ana.client, bo.client):
+        await c.close()
+
+
+async def test_the_61st_op_in_ten_minutes_across_readers_is_dropped(ctx, live, seals, quick):
+    s, bridge, row, ana = await _room_with_comments(ctx, live)
+    clock = Clock()
+    bridge.clock = clock
+    readers = [ana] + [Reader(await _reader(live, ctx, s.id), row, bridge.room) for _ in range(3)]
+    n = 0
+    for reader in readers[:3]:  # 3 readers x RATE_OPS = RATE_TOTAL, each inside its own cap
+        for _ in range(lp.RATE_OPS):
+            await reader.send(_create(f"{n:012x}", f"Comment {n}", n))
+            n += 1
+    await _taken(bridge, lp.RATE_TOTAL)
+    assert bridge.outcomes == {"applied": lp.RATE_TOTAL}
+    await readers[3].send(_create(f"{n:012x}", "One too many", n))  # a fourth reader's first
+    await _taken(bridge, lp.RATE_TOTAL + 1)
+    assert bridge.outcomes == {"applied": lp.RATE_TOTAL, "rate": 1}
+    assert len(_comments(ctx, s.id)) == lp.RATE_TOTAL
+    clock.t += lp.RATE_WINDOW  # ten minutes on: again
+    await readers[3].send(_create(f"{n + 1:012x}", "Later", n + 1))
+    await _taken(bridge, lp.RATE_TOTAL + 2)
+    assert bridge.outcomes["applied"] == lp.RATE_TOTAL + 1
+    for r in readers:
+        await r.client.close()
+
+
+# ---- readers' comments on the published notes (M4, task 2d) ----
+
+NOTES = "Plans\nAna Lopez will send the budget to Cy Park.\nDone.\n"
+PASSAGE = "send the budget to Person 1"  # what readers read: Cy Park is not listed
+
+
+@pytest.fixture
+def sidecar(tmp_path, monkeypatch):
+    from mnemosyne.services import shared_notes
+    from tests import fake_link
+
+    monkeypatch.setattr(shared_notes, "FOLD_DELAY", 1000.0)  # folds only when a test asks
+    monkeypatch.setattr(shared_notes, "FOLD_EVERY", 1000.0)
+    return fake_link.install(tmp_path, monkeypatch)
+
+
+async def _notes_room(ctx, live, **sel):
+    """A meeting with notes naming someone the selection leaves out, published with comments
+    and the notes, a reader in its room."""
+    s = _meeting(ctx)
+    ctx.repo.update_fields(s.id, notes=NOTES)
+    sel = {"comments": True, "notes": True, "attendees": ["Ana Lopez", "Bo Chen"], **sel}
+    await _first(ctx, s.id, **sel)
+    bridge = await _bridge(ctx, s.id)
+    row = ctx.repo.live_publication(s.id)
+    reader = Reader(await _reader(live, ctx, s.id), row, bridge.room)
+    return s, bridge, row, reader
+
+
+async def _meta(reader) -> dict:
+    return (await _until(reader.metas, "META"))[-1]
+
+
+def _on_notes(cid: str, exact: str, n: int = 0, text: str = "Who is that?") -> dict:
+    return _create(cid, text, n, target="notes", exact=exact, prefix="Ana Lopez will ", suffix=".")
+
+
+def _marks_requests(sidecar) -> list[dict]:
+    return [r for r in sidecar.doc_requests if r["op"] == "mark_comment_at"]
+
+
+async def test_a_readers_notes_comment_marks_the_real_text(ctx, live, seals, quick, sidecar):
+    from mnemosyne.services import guest_notes, shared_notes
+    from tests.fake_link import doc_frame
+
+    s, bridge, row, ana = await _notes_room(ctx, live)
+    m = _opened(live.pub, {"url": row_url(ctx, s.id)})
+    assert PASSAGE in m.notes and "Cy" not in m.notes
+    assert (await _meta(ana))["notes"] is True
+    cid = "a" * 12
+    env = await ana.send(_on_notes(cid, PASSAGE))
+    assert (await _taken(bridge, 1)) == {"applied": 1}
+    (c,) = _comments(ctx, s.id)
+    assert (c.target, c.author_id, c.author) == ("notes", f"reader:{ana.rid}", "Ana (reader)")
+    assert c.anchor == {"mark": f"comment:{cid}"} and c.quote == PASSAGE
+    # The mark is on the real words, in the document, written as the reader.
+    plain, ranges = await _until(
+        lambda: (got := ctx.repo.notes_marks(s.id)) and got[1].get(cid) and got, "the mark"
+    )
+    assert plain[slice(*ranges[cid])] == "send the budget to Cy Park"
+    assert ctx.repo.notes_ops(s.id)[-1]["author_id"] == f"reader:{ana.rid}"
+    # THREADS: on the notes, the marked text as readers read it.
+    threads = await _until(
+        lambda: (t := ana.threads()) and not t[0]["root"]["detached"] and t, "THREADS, marked"
+    )
+    (t,) = threads
+    assert t["root"]["anchor"] == {
+        "target": "notes",
+        "target_id": None,
+        "quote_id": None,
+        "quote": PASSAGE,
+    }
+    assert t["root"]["rid"] == ana.rid and "Cy" not in json.dumps(threads)
+    # The same frame again (anyone in the room can copy it): no second comment, no second mark.
+    await ana.client.send(bytes([T_NOTES]) + env)
+    assert (await _taken(bridge, 2)) == {"applied": 1, "replay": 1}
+    assert len(_marks_requests(sidecar)) == 1 and len(_comments(ctx, s.id)) == 1
+    # C4: a reader's notes thread is an ordinary notes comment: the meeting's guests see it.
+    (g,) = guest_notes.threads_for_guests(ctx, s.id)
+    assert (g["root"]["id"], g["root"]["author"]) == (cid, "Ana (reader)")
+    assert g["root"]["mark"] == f"comment:{cid}"
+
+    # The quote readers get is what the mark covers now, not what the reader sent: the owner
+    # writes Bo Chen (listed: as is) over Cy Park (the toy's ranges stay where they were).
+    at = plain.index("Cy Park")
+    edit = doc_frame("o1", ["del", at, 7], ["ins", at, "Bo Chen"])
+    ctx.repo.append_notes_ops(s.id, [base64.b64decode(edit)], "", "Owner", True)
+    shared_notes.fold_blocking(ctx, s.id)
+    sel = PublicationSelection.model_validate(ctx.repo.live_publication(s.id)["selection"])
+    (t,) = lp.threads_for_readers(ctx, s.id, sel)
+    assert t["root"]["anchor"]["quote"] == "send the budget to Bo Chen"
+    assert t["root"]["changed"] is True and t["root"]["detached"] is False
+    await ana.client.close()
+
+
+async def test_a_notes_passage_that_is_not_there_stays_detached(ctx, live, seals, quick, sidecar):
+    s, bridge, row, ana = await _notes_room(ctx, live)
+    await ana.send(_on_notes("b" * 12, "words nobody wrote", text="Hm?"))
+    assert (await _taken(bridge, 1)) == {"applied": 1}
+    (c,) = _comments(ctx, s.id)
+    assert c.target == "notes" and c.quote == "words nobody wrote"
+    assert _marks_requests(sidecar) == []
+    assert "b" * 12 not in ((ctx.repo.notes_marks(s.id) or ("", {}))[1])
+    (t,) = await _until(ana.threads, "THREADS")
+    assert t["root"]["detached"] is True
+    assert t["root"]["anchor"] == {**lp.NO_ANCHOR, "target": "notes", "quote": "words nobody wrote"}
+    await ana.client.close()
+
+
+async def test_a_notes_passage_the_sidecar_cannot_mark_is_shown_by_its_quote(
+    ctx, live, seals, quick, monkeypatch
+):
+    """The sidecar answered the probe, and is gone when the mark is made: the comment exists,
+    detached, and readers still see it on the notes by its quote."""
+    from mnemosyne.services import shared_notes
+
+    monkeypatch.setattr(shared_notes, "available", lambda: True)
+    s, bridge, row, ana = await _notes_room(ctx, live)
+    assert bridge.notes_ok and (await _meta(ana))["notes"] is True
+    await ana.send(_on_notes("c" * 12, PASSAGE))
+    assert (await _taken(bridge, 1)) == {"applied": 1}
+    (c,) = _comments(ctx, s.id)
+    assert (c.target, c.quote) == ("notes", PASSAGE)
+    assert ctx.repo.notes_marks(s.id) is None and ctx.repo.notes_ops(s.id) == []
+    (t,) = await _until(ana.threads, "THREADS")
+    assert t["root"]["detached"] is True
+    assert t["root"]["anchor"] == {**lp.NO_ANCHOR, "target": "notes", "quote": PASSAGE}
+    await ana.client.close()
+
+
+async def test_without_a_sidecar_a_notes_comment_stays_on_the_meeting(ctx, live, seals, quick):
+    """No sidecar here: META says the notes take no comments; an op sent anyway (an older
+    page) keeps the thread on the meeting with the passage in its text (C5), never dropped."""
+    s, bridge, row, ana = await _notes_room(ctx, live)
+    assert not bridge.notes_ok
+    meta = await _meta(ana)
+    assert (meta["comments"], meta["notes"]) == (True, False)
+    await ana.send(_on_notes("d" * 12, PASSAGE, text="Who?"))
+    assert (await _taken(bridge, 1)) == {"applied": 1}
+    (c,) = _comments(ctx, s.id)
+    assert c.target == "" and c.text == f"On: “{PASSAGE}”\n\nWho?"
+    (t,) = await _until(ana.threads, "THREADS")
+    assert t["root"]["anchor"] == lp.NO_ANCHOR
+    await ana.client.close()
+
+
+async def test_notes_left_out_take_no_comments_and_show_none(ctx, live, seals, quick, sidecar):
+    s, bridge, row, ana = await _notes_room(ctx, live, notes=False)
+    assert bridge.notes_ok and (await _meta(ana))["notes"] is False
+    await ana.send(_on_notes("e" * 12, PASSAGE))
+    assert (await _taken(bridge, 1)) == {"refused": 1}
+    assert _comments(ctx, s.id) == [] and _marks_requests(sidecar) == []
+    # A notes thread a reader made while the notes were published is not shown now.
+    ctx.repo.add_comment(
+        s.id,
+        id="f" * 12,
+        text="On the notes",
+        author_id=f"reader:{ana.rid}",
+        author="Ana (reader)",
+        target="notes",
+        anchor={"mark": "comment:" + "f" * 12},
+        quote=PASSAGE,
+    )
+    sel = PublicationSelection.model_validate(ctx.repo.live_publication(s.id)["selection"])
+    assert lp.threads_for_readers(ctx, s.id, sel) == []
+    shown = lp.threads_for_readers(ctx, s.id, sel.model_copy(update={"notes": True}))
+    assert [t["root"]["anchor"]["target"] for t in shown] == ["notes"]
+    await ana.client.close()
+
+
+async def test_meta_says_notes_only_when_they_can_be_commented_on(ctx, live, seals, quick, sidecar):
+    s, bridge, row, ana = await _notes_room(ctx, live)
+    meta = await _meta(ana)
+    assert set(meta) == {"comments", "follow", "notes", "at"}
+    assert (meta["comments"], meta["notes"]) == (True, True)
+    # Comments off: no notes either.
+    await _first(ctx, s.id, comments=False, notes=True, attendees=["Ana Lopez", "Bo Chen"])
+    meta = await _until(lambda: (m := ana.metas()[-1])["comments"] is False and m, "META off")
+    assert meta["notes"] is False
+    # On again, the notes published but empty now.
+    ctx.repo.update_fields(s.id, notes="")
+    await _first(ctx, s.id, comments=True, notes=True, attendees=["Ana Lopez", "Bo Chen"])
+    meta = await _until(lambda: (m := ana.metas()[-1])["comments"] is True and m, "META on")
+    assert meta["notes"] is False
+    assert bridge._meta_state()[2] is False
+    # Notes again: the next look (a tick) says so.
+    ctx.repo.update_fields(s.id, notes=NOTES)
+    await bridge.tick()
+    meta = await _until(lambda: (m := ana.metas()[-1])["notes"] is True and m, "META notes")
+    assert meta["comments"] is True
     await ana.client.close()

@@ -2,6 +2,7 @@
 config file, a FakeEngine in place of WhisperX, and no real LLM providers."""
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,22 @@ for _name in Settings.model_fields:
     os.environ.pop(_name.upper(), None)
 for _key in ("MNEMOSYNE_DATA_DIR", "MNEMOSYNE_CONFIG_FILE", "MNEMOSYNE_APP_PID"):
     os.environ.pop(_key, None)
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers", "linux_only(reason): needs PipeWire, /proc, systemd or libc; skipped elsewhere"
+    )
+
+
+def pytest_collection_modifyitems(config, items):
+    if sys.platform == "linux":
+        return
+    for item in items:
+        marker = item.get_closest_marker("linux_only")
+        if marker:
+            reason = marker.args[0] if marker.args else marker.kwargs.get("reason", "")
+            item.add_marker(pytest.mark.skip(reason=f"Linux only: {reason}"))
 
 
 @pytest.fixture
@@ -41,6 +58,13 @@ def settings(tmp_path, monkeypatch) -> Settings:
     )
 
 
+@pytest.fixture(autouse=True)
+def config_file(tmp_path, monkeypatch):
+    """Settings saved by the code under test (a generated API token, remote access turned on by
+    services/pairing_prep.py) never reach the real config file, whichever way the app is built."""
+    monkeypatch.setenv("MNEMOSYNE_CONFIG_FILE", str(tmp_path / "config.toml"))
+
+
 @pytest.fixture
 def keystore():
     """Tests never touch the real keyring."""
@@ -58,6 +82,9 @@ def app(settings, keystore):
     # Nor do publication bridges (rooms, one-shot VERSIONs): tests/test_live_publications.py
     # turns them on where it drives a room.
     app.state.ctx.live_bridges.enabled = False
+    # Nor does the record sealer (it would seal behind a test's seal counts);
+    # tests/test_record_sealer.py ticks it.
+    app.state.ctx.record_sealer.interval = 0
     return app
 
 

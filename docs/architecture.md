@@ -285,7 +285,49 @@ per-device token (`services/pairing.py`, hashed in `<data_dir>/paired_devices.js
 the phone page's upload path, and can be revoked on its own. Recording, devices and echo
 cancellation act on the machine running the backend; a remote backend is for working with its
 sessions, imports and summaries from elsewhere. The Tauri shell still starts a local backend, which is
-simply unused while a remote URL is configured.
+unused for the library while a remote URL is configured (a paired laptop uses it to record: below).
+
+### The laptop recorder (uses my main computer)
+
+A computer paired as a laptop (Settings → Devices and people; docs/remote-access.md) shows the main
+computer's library through the shell's iroh tunnel, but records through its OWN backend, so the main
+computer's `pw-record` is never the one hearing it. The role is derived, never stored: team when
+`team_mode` is on, "uses my main computer" when the shell is connected through remote access
+(`connectionState.remote`), else main. The shell tells its backend where the main computer is
+(`PUT /api/system/main`, `services/main_computer.py`, from `src-tauri/src/remote.rs`, which keeps the
+pairing token in `remote.json`), and `services/satellite.py` (`/api/satellite/*`, this computer only)
+records: pw-record captures as for a local recording, and one `SourceStream` per source tails the
+growing WAV and sends new PCM to the main computer's `/api/record/{id}/{source}` (the browser
+recorder's stream, after `POST /api/audio/start-browser`), so live transcription, speakers and the
+copilot run there. The files are always kept. A gap in a stream (a reconnect: bytes in flight may be
+lost) makes Stop leave the meeting untranscribed and send the complete local audio through
+`POST /api/connections/handoff` with `session_id` set, which replaces the streamed audio before
+anything has transcribed it (`routes/handoff.py` `_check_replace`; otherwise 409 and the item fails,
+to be sent as a new meeting or discarded). With the main computer unreachable the recording is an
+outbox item (`<data_dir>/outbox/<id>/`, sealed at rest, retried with backoff, scanned at startup)
+handed over as a new meeting. The hand-off is idempotent by `handoff_id` (the outbox id, kept in
+`services/handoff.py`): a retry after a lost answer returns the same meeting, and the laptop deletes
+its copy only after it. The main computer logs `handed_over` in the meeting's history and finishes it
+like a stopped recording (`finish` job, `auto_transcribe`). `api/app_watch.py` treats an active
+laptop recording like a local one: it outlives a crashed window by the grace period.
+
+### A team member's app (joins a team another computer hosts)
+
+A second tenant of the same machinery (docs/plans/2026-11-10-team-members-in-the-app.md; use in
+docs/team-server.md "Members in the app"). The member's app redeems the host's app invite through its
+sidecar (`pair`), so the host makes a MEMBER device for that endpoint and person (`services/pairing.py`,
+`api/routes/pairing.py`), and the sidecar `dial`s the host: the host's tunnel listener is served on a
+loopback port of the member's computer. The host accepts the MEMBER token only there (`auth.py`
+`_member_principal`: tunnelled, hosting, user enabled), as that person on channel `member`, which no owner
+route accepts. The member's own backend holds the connection (`services/team_member.py`, `<data_dir>/team.json`)
+and proxies the team under `/api/joined/*` (`api/routes/team_member.py`, allowed paths only, HTTP and
+WebSockets bridged, its own token never forwarded), so the window shows the team's library by repointing its
+one connection (`connectionState.library`) and never holds the member token. Nothing of the team is stored on
+the member's computer. A recording goes to the team in one of two ways: streamed to the host with the
+laptop recorder above, the team as its destination (`satellite.py`), or recorded and transcribed here and
+then MOVED (`services/team_move.py`): hand-off v2 sends the finished meeting as library sync's document plus
+its audio and images, the host answers once the audio is saved, and only then is the local copy deleted
+(`handoff.py`; recovery never transcribes such a meeting). The host's copy is the record.
 
 ### Speaker bleed removal
 
@@ -390,8 +432,9 @@ derives the CONTACT tokens from it (HMAC per direction), stored as CONTACT devic
 table and travel in library sync. The owner's computers are the hub: `peer_shares` says which
 parts of a meeting a contact gets, and `GET /api/share/changes` builds a `SharedMeeting`
 (`services/shares.py`) carrying only those parts, signed with the owner's key. The recipient's
-`SharePuller` pulls these over the iroh tunnel (the link sidecar connects to the backend from
-127.0.0.2, so auth can tell tunnelled calls from local ones), verifies the signature and writes
+`SharePuller` pulls these over the iroh tunnel (the link sidecar connects to the backend's tunnel
+listener, a loopback port of its own, services/tunnel_listener.py, so auth can tell tunnelled calls
+from local ones by the port they came in on), verifies the signature and writes
 the copy with `apply_shared` (`sessions.shared_from`, read-only except comments, ticks and live
 notes). What the recipient does goes back as signed contributions to `/api/share/contributions`
 (`services/share_push.py`: a `share_outbox` row per comment write or tick, typed notes frames read
@@ -469,6 +512,12 @@ frames built from `publishing.Redaction`, the same redaction the manifest uses. 
 services/pub_live_format.py (Ed25519 per publication, public half in the sealed manifest's `live` field, FORMAT
 still 1). Unpublish deletes the publication, then the room, so a reader who hears the room go finds the
 publication gone.
+
+Both bridges (guest notes' `Bridge` and the publication's `PubBridge`) hold their room through one
+`RoomConnection` (services/room_connection.py): the outbound WebSocket dial and join, ping/pong and acknowledgements, the pump (unacknowledged frames first, then the queue),
+the mapping of closes to a status, and the reconnect loop with backoff. It knows no sealing, document or publication: a bridge
+supplies `RoomHooks` (what a close code means, what is queued at join, how a frame is made). Readers' comments on the published notes
+are located by services/notes_anchor.py and marked in the notes document; reader blocks live in the publication's row.
 
 ### Our servers
 

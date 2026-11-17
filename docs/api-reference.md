@@ -16,7 +16,9 @@ open. Run the backend with `--host 0.0.0.0` to serve a LAN; there is no TLS, so 
 networks, or reach it through Tailscale ([remote-access.md](remote-access.md)).
 
 A paired phone has its own token (below), which opens only `POST /api/audio/import` and
-`GET /api/pairing/me`; every other path answers it with `401`.
+`GET /api/pairing/me`; every other path answers it with `401`. A few paths the desktop app needs before
+it can hold a token are open to it on this machine (`LOCAL_PATHS`; see "Auth: `LOCAL_PATHS`" below).
+The API token itself is made by pairing (`POST /api/pairing/prepare`), not typed by the person.
 
 
 ### Recording from a phone
@@ -29,7 +31,7 @@ code from the address. `/m?token=<api token>` from older links still works.
 
 `GET /api/server/phone` → `{reachable, pairing, host, port, urls, note}`: whether a phone can reach
 the page (the backend listens on a non-loopback address, from `mnemosyne-backend --host`, or the
-`phone_url` setting is set), whether phones pair (an API token is set), and candidate addresses of the
+`phone_url` setting is set), whether phones pair (always: the first code makes the API token), and candidate addresses of the
 page, `phone_url` first. The addresses never carry a token. Settings → Server mode shows them with a
 QR code.
 
@@ -37,15 +39,43 @@ QR code.
 Paired devices live in `<data_dir>/paired_devices.json` (0600) as SHA-256 hashes of their tokens,
 outside the database, so they are checked even while encrypted meetings are locked.
 
-- `POST /api/pairing/codes` `{kind: "phone" | "desktop"}` (body optional, default phone) →
-  `{code, kind, expires_at, urls, invite}`: a one-time code, valid for 10 minutes. For a phone, `urls`
+- `POST /api/pairing/codes` `{kind: "phone" | "desktop" | "sync" | "contact", minutes?}` (body optional,
+  default phone) → `{code, kind, expires_at, urls, invite}`: a one-time code, valid for `minutes` (5 to
+  1440, default 60). Codes are held in memory: restarting the backend ends unused ones. For a phone, `urls`
   are the phone page addresses carrying it (`…/m?pair=<code>`); for a computer, `invite` is
-  `<iroh ticket>#<code>`, to paste on the other machine (`409` unless remote access is running).
-  `409` when no API token is set.
+  `<iroh ticket>#<code>`, to paste on the other machine. Making a code makes what it needs
+  (services/pairing_prep.py `prepare_pairing`): the API token when none is set, and for a computer,
+  sync or contact code remote access on, with its sidecar started and waited for (about 10 s). A
+  phone code needs the token only. `409` with the reason when that cannot be done (no
+  `mnemosyne-link`, the sidecar does not start; the settings are put back) and on a team server for
+  `sync` and `contact`. `/api/sync/pair` and `/api/contacts/pair` do the same first.
+- `POST /api/pairing/prepare` `{kind: "phone" | "desktop" | "sync" | "contact"}` (admin) → `{new_api_token,
+  remote_access, api_token_set}`: the same preparation without a code. `new_api_token` is the token made
+  by this call, once (null when one was set, and on a team server). The window that sent no token must
+  carry it from then on or its next request is `401`: the desktop app does this before every pairing
+  call (src/lib/api/backend.ts `preparePairing`).
+- `GET /api/connections/devices` (admin) → `[{id, kind: "phone" | "computer" | "sync" | "contact", name,
+  created_at, last_seen_at, can, remove}]`, oldest first: everything connected to this computer. A sync peer
+  is also a paired computer and shows once, as `sync`; a contact is one row for all its machines (`id` =
+  the person key). `can` is a short phrase for what it may do; `remove` is the path to `DELETE`. Sync peers
+  and contacts are not listed on a team server.
+- `GET /api/system/role` → `{role: "main" | "team", hosts_team, personal}`. `team` only for a dedicated
+  team server (team mode, no owner); a computer that hosts a team stays `main` with `hosts_team` true.
+  `personal`: sync, pairing, contacts and sharing with people exist here (false only on a dedicated
+  server). Whether this computer uses another one is known to the desktop shell only.
 - `POST /api/pairing/redeem` `{code, name, endpoint_id?}` → `{device, token}`. No token needed; the
   code works once. A desktop code needs `endpoint_id`, which the link sidecar sets from the
   connection's verified iroh key; a phone code must not have one. `403` when the code is unknown,
-  used, expired or of the other kind (a refusal of the wrong kind does not use it up).
+  used, expired or of the other kind (a refusal of the wrong kind does not use it up). A team
+  **user's invite** is also redeemable here, by a member's app through its sidecar (it needs
+  `endpoint_id`; `400` without, `409` unless this computer hosts a team or when that endpoint belongs
+  to another person): it uses the invite up and makes a **MEMBER** device for that person (one per
+  endpoint per person), answering `{device, token, card: {team: {name, user: {id, name, role},
+  consent_required}}}` and no `sync`. `card: {"want": "team"}` says the caller will take nothing else:
+  anything but a live user invite is then refused as an invalid code and left unused. The refusals
+  read like an invalid pairing code, so nothing says which codes exist.
+- `DELETE /api/pairing/me`: a member's app leaves the team; revokes the calling MEMBER device and only
+  it (`404` for any other token). Open to the device itself, through the tunnel.
 - Contacts (another person's computers, services/contacts.py; admin only, `409` on a team server,
   without an API token or without remote access): `POST /api/contacts/codes` → the same
   `{code, kind: "contact", expires_at, urls, invite}`; `POST /api/contacts/pair` `{invite}` →
@@ -96,7 +126,7 @@ history (at most once per person per half hour).
 
 | Method | Path | |
 |---|---|---|
-| GET | `/api/users/me` | who this token is (`id` "" for the desktop app or `api_token`), `role`, `team_mode`, `cloud_models`, `supervision` |
+| GET | `/api/users/me` | who this token is (`id` "" for the desktop app or `api_token`), `role`, `team_mode`, `hosts_team`, `personal`, `owner` (this request is the owner's channel; nobody on a dedicated server), `cloud_models`, `supervision` |
 | GET | `/api/users` | everyone's name and role; emails and devices for admins |
 | POST | `/api/users` | admin: `{name, email, role}` → the person and a one-time invite `code` |
 | PATCH | `/api/users/{id}` | admin: `name`, `email`, `role`, `disabled` (the last enabled admin stays) |
@@ -106,6 +136,12 @@ history (at most once per person per half hour).
 | POST | `/api/users/me/signout` | forget this token |
 
 The web app turns `<address>/?invite=<code>` into a token for that browser.
+
+On a computer that hosts a team, `POST /api/users` and `POST /api/users/{id}/invite` also answer
+`app_invite`: `<this computer's iroh ticket>#<code>`, what a teammate pastes into their Mnemosyne
+app (Settings → Your team); or `app_invite_problem` with the reason there is none (no sidecar, remote
+access cannot start). It is the same one-time code as the browser link: whichever is redeemed first
+uses it up. `GET /api/users` lists a person's app devices in `devices` as `<name> (app)` for admins.
 
 **Sharing** (`services/sharing.py`): a meeting's owner or an admin shares it with people or with
 everyone (`session_shares`, `"*"`). Sharing gives read access (and ticking action items done);
@@ -157,8 +193,15 @@ received nothing for 10 minutes is stopped (`recording_stopped`, reason `browser
 ### Records
 `services/records.py`. Versions: a replaced transcript or summary is kept (`session_versions`;
 reasons `edited`, `speaker X renamed`, `transcribed again`, `summarized again`). Seals: after
-transcription, summary and edits, a SHA-256 of the content (transcript lines and summary) and of each
-audio file as stored, chained (`session_seals`). `records_retention_years`: within it, deleting a
+transcription, summary and edits, and by the record sealer (`services/record_sealer.py`) a quiet 60 s
+(at most 10 min) after any other app change, a chained seal (`session_seals`). Format 2 seals hold a
+manifest: a digest per part (`transcript`, `summary`, `summary_data`, `notes` as raw markdown,
+`comments`, `meta`, `external_notes`), the SHA-256 of each audio file's plaintext, the `erased` list
+and the meeting's `rev`, chained with `chain_hash_v2` (`storage/records.py`; vectors
+`backend/tests/vectors/records_v2.json`). Format 1 seals (transcript, summary, audio as stored) verify
+as before and are replaced by a format 2 seal when the record is opened. The sealer's reasons are
+`changed: <parts>`, or `up to date` when the app touched a meeting without changing a part. Audio is
+deleted only through `StorageService.delete_audio`, whose hook (`seal_erasure`) seals the erasure first. `records_retention_years`: within it, deleting a
 meeting (`DELETE /api/sessions/{id}?reason=`) or its audio (`DELETE /api/sessions/{id}/audio?reason=`)
 needs an admin and a `reason` (400 without, 403 for others), and audio retention skips the meeting.
 A legal hold refuses both to everyone (403) and refuses combining. Every deletion is logged in
@@ -166,7 +209,7 @@ A legal hold refuses both to everyone (403) and refuses combining. Every deletio
 
 | Method | Path | |
 |---|---|---|
-| GET | `/api/sessions/{id}/records` | `kept_until`, `legal_hold`, `versions`, `verification` (`ok`, `seals`, `chain_head`, `problems`) |
+| GET | `/api/sessions/{id}/records` | `kept_until`, `legal_hold`, `versions`, `verification` (below) |
 | GET | `/api/sessions/{id}/versions` | earlier versions, oldest first (`has_summary`: can be restored as the summary); no seal check |
 | GET | `/api/sessions/{id}/versions/{version_id}` | an earlier version's transcript lines and summary, with `summary_data` (topics, items...) for versions kept since 0.15.1 |
 | POST | `/api/sessions/{id}/versions/{version_id}/restore-summary` | puts that summary back (text and, when kept, its data; done ticks, issue links and due dates carry over), keeping the current one as a version; history `summary_restored`; 404 without a summary, 403 for someone else's meeting |
@@ -174,6 +217,19 @@ A legal hold refuses both to everyone (403) and refuses combining. Every deletio
 | GET | `/api/records/deletions?start=&end=` | reviewer or admin: the deletion log |
 | POST | `/api/records/export` | `{session_ids}` or `{start, end}` → a `records_export` job; its result has `export_id` |
 | GET | `/api/records/exports/{export_id}` | the zip, for whoever started it (or an admin), once |
+
+Verification fields: `ok` (false only for `problems`), `seals`, `chain_head`, `problems`, `pending` (the
+app changed the meeting since the last seal: not a problem), `format` (of the last seal: 1, 2, 0 without
+seals), `parts` (`{name, status: same|differs|pending|unavailable, detail}` for each part and each
+`audio/<name>`), `erased` (`{name, sha256, bytes, at, by, reason, matched}`: `matched` = the measured
+digest at erasure equalled the one sealed earlier). Erasing audio that cannot be sealed first
+(`DELETE /api/sessions/{id}/audio`) answers `409`; audio retention skips the meeting and retention
+deletions write `deletions` rows. Combining and turning encryption on or off keep the chain verifiable.
+
+Check an export offline: `mnemosyne-backend records verify <export.zip> [--json]`
+(`services/records_check.py`); exit 0 ok, 1 problems, 2 unreadable. The export has, per meeting,
+`notes.md`, `comments.json`, `external_notes.json`, `summary_data.json` and `record.json` beside the
+audio and `SHA256SUMS`.
 
 ### Supervision
 `services/supervision.py`, on when `review_phrases` has any. Lines of the final transcript with a
@@ -195,6 +251,43 @@ With `web_dir` set to the output of `pnpm build`, the backend serves the web app
 outside `/api/`, `/ws`, `/health`, `/m` and the docs, without a token (the data behind `/api/` still
 needs one). Its `index.html` carries `<meta name="mnemosyne-backend" content="same-origin">`, so the
 app talks to the server it was loaded from.
+
+### A computer that hosts a team (docs/plans/2026-11-09-team-hosting.md)
+`config.hosts_team` (team mode with `team_owner_id`) keeps the owner's personal features and adds a
+second kind of caller. The owner is the desktop window, the `api_token`, a paired desktop device and
+the owner's own user token on the main port; members, reviewers, contacts, phones and the owner's
+token on the team listener are not (`api/auth.py` `is_owner_channel`). Nothing below changes on a plain
+computer or a dedicated server.
+
+- Owner-only routes answer **403 "Only the owner of this computer can do this"** to anyone else:
+  `/api/sync/*`, `/api/pairing/*` (all but redeem), `/api/contacts/*`, `/api/connections/*` and the
+  hand-off (`/api/connections/handoff`), `/api/satellite/*`, `/api/sessions/{id}/peer-shares`,
+  `/api/system/main`, `PUT /api/settings` and `PUT /api/team`.
+- `GET /api/settings` for a caller who is not an owner channel returns the personal settings
+  (`PERSONAL_SETTINGS`: vault path, relays, phone URL, calendar, People switches) at their defaults,
+  secrets as not set; what the team's web app reads stays.
+- Reads follow `access.ReadScope`: the owner everything; a member their own and what is granted to
+  them or to `*`; a reviewer every team meeting and the personal ones granted to them; a contact only
+  its own peer shares (never a team grant to everyone, on any computer). Not readable = 404. The
+  WebSocket stream sends events about no meeting only to owner channels unless the type is in
+  `TEAM_EVENTS`.
+- Only the owner can be an admin: `POST /api/users`, `PATCH /api/users/{id}` and the invite route
+  answer **409** when the role would make anyone else an admin.
+- `PUT /api/sessions/{id}/peer-shares/{person}` answers **403** for a member's meeting, even to the owner (only
+  the owner's own meetings go to contacts).
+- Recording stop/restart (`/api/audio/stop|restart/{id}`) and bookmarks (`POST|PATCH|DELETE
+  …/bookmarks`) need write access to the meeting: reading it (a reviewer, a read-only share) gives 403.
+- `X-Mnemosyne-Client: mcp` (sent by the MCP server): the request runs in the owner's own view
+  (`access.limited_to`), so MCP tools never read a member's meeting. A privacy default, not a security
+  boundary.
+- A team member's app is a **MEMBER** device (`/api/pairing/redeem` with a user's invite, below):
+  its token is accepted only through the tunnel listener (never on the main port or the team
+  listener, `api/auth.py` `_member_principal`), only while this computer hosts a team and the person
+  is not disabled. It runs as that person, channel `member`, never an owner channel. It is revoked by
+  `PATCH /api/users/{id}` `disabled`, `POST /api/users/{id}/signout`, `DELETE /api/pairing/me` (the
+  app leaving) and `DELETE /api/pairing/devices/{id}`.
+- Library sync carries only the owner's meetings (`sessions.owner_id` '' or the owner); the team's
+  never sync, and a peer's delete never removes a meeting records keep.
 
 ### Sharing this computer: `GET|PUT /api/team`
 The desktop app can make its own computer the team's server (`services/team_host.py`). `PUT
@@ -247,11 +340,119 @@ stays independent. On start the shell calls `/health`: a backend of its own vers
 an older one is stopped (SIGTERM; its recording is recovered by the new backend), anything else on
 the port is an error.
 
+### `GET|PUT|DELETE /api/system/main`
+The main computer this computer uses (docs/remote-access.md; services/main_computer.py). **The
+desktop app on this computer only** (`403` for anyone else, whatever token they carry, and through
+the tunnel or the team port). The shell calls `PUT {url, token, name}` when its remote-access tunnel
+comes up (at pairing and at each launch) and `DELETE` when the pairing is forgotten. `url` must be the
+shell's own tunnel, `http://127.0.0.1:<port>` and nothing else (`400` otherwise: a local program cannot
+point this computer's recordings at another host); `token` is the one the pairing returned. All three
+answer `{connected, name, url}`; the token is stored in `<data_dir>/main_computer.json` (0600, not
+backed up) and never returned. `PUT` also wakes the outbox worker, so recordings waiting for the main
+computer go now. `PUT` answers `409` while this computer is in a team (`/api/joined`): one or the other.
+
+### Auth: `LOCAL_PATHS`
+`/api/system/attach`, `/api/system` and `/api/system/main` (`LOCAL_PATHS`, api/auth.py) are open to the
+desktop app on this machine even when an `api_token` is set: the shell does not know the token (pairing
+makes it, the person never sees it). "This machine" means a loopback client on a non-team port, with a
+loopback `Host` and none of `Forwarded` / `X-Forwarded-*` / `X-Real-IP`; a request that came through the
+link sidecar's tunnel (the backend's tunnel listener, its own loopback port; also an older sidecar's
+127.0.0.2) is never local. `/api/system` joined the list in this version so the
+shell's `gpu_install_wanted` check keeps working once pairing has made an API token (the shell never has
+it). Everything else needs the token as before.
+
+### `POST /api/connections/handoff`
+A finished recording from a paired computer (a DESKTOP device's token) or from this computer's own
+owner becomes a meeting here: a recording a laptop made while the main computer was away, or the
+complete audio of one it streamed that dropped. `multipart/form-data` with a JSON part `meta`
+(`{handoff_id, title, started_at, ended_at, notes, sources: [{source: "mic"|"system", part, offset,
+sample_rate, file, label}], session_id?}`) and one file per source and part, in the field each source
+names (16-bit PCM WAV or Ogg; 64 files, 4 GB, `meta` 8 MB at most). Answers `{session_id, replaced}` as
+soon as the audio is on disk (a crash after that is recovered at the next start like an interrupted
+recording) and queues the `finish` job per part, which transcribes per `auto_transcribe`. The meeting's
+origin is this computer, its history says `handed_over` (who, `handoff_id`, parts, times).
+Idempotent: a retry of the same `handoff_id` from the same device returns the same meeting, and `409`
+"being received" while the first is still arriving. With `session_id` it REPLACES the audio of a
+meeting that same device streamed (`recording_started` with `by_device`), only before anything has
+transcribed it and only if every recording of it came from that stream; otherwise `409`. `403` for a
+phone, a contact or a signed-in browser user, `409` on a team server, `400` for a bad `meta` or a file that is
+neither WAV nor Ogg, `413` over 4 GB.
+
+**Hand-off v2: a finished meeting from a team member's app** (a MEMBER device's token, on a computer
+that hosts a team; the member's app did the work itself and MOVES the meeting here, docs/plans/
+2026-11-10-team-members-in-the-app.md 1.3). `meta` gains `transcribed: true` and `session`: the
+meeting as library sync's portable document (`SyncSession`: transcript, summary, notes document,
+comments, history events, images), with the audio as one Ogg per recording and part (the parts rebuild
+the joined timeline its times refer to) and one `media:<sha>` file per image its `media` lists (WebP or
+JPEG by magic number, at most 2 MB, hash checked). `transcribed` and `session` go together (`400`
+otherwise). Nothing is transcribed here: the document is written as it came (owner = the member,
+whatever it says; its publications and contact shares are dropped), then flagged phrases, invitee
+shares and task links follow. Answered only once the audio is saved, which is when the member deletes
+its copy; a retry (same `handoff_id`, same device) is answered with the same meeting after that, and a
+crash in between is recovered without ever transcribing it (its `handed_over` history line says
+`transcribed`). Refused: `transcribed` with a `session_id` (a REPLACE) `409`; `transcribed` from a
+paired computer of the owner `403`; `409` "The team asks how the people in the meeting agreed to be
+recorded" when `require_consent` is on and the document's events hold no `consent`.
+
+### Recording for a main computer: `/api/satellite/*`
+The local half of the laptop recorder (services/satellite.py; docs/architecture.md). **This computer
+only** (`403` through the tunnel or the team port: another computer must not open this one's
+microphone); the window of a computer that uses a main computer calls them on its OWN backend,
+`http://127.0.0.1:8008`, not on the main computer. They never create a meeting here.
+
+| Method | Path | What |
+|--------|------|------|
+| GET | `/api/satellite` | `{main: {name} \| null, reachable, team: {name} \| null, team_reachable, recording, outbox}`. `main` is null on a computer that is not paired as a laptop; `team` is null unless this computer joined a team (and is not signed out of it). `recording`: `{local_id, session_id, destination: main\|team, streaming, title, started_at, sources: [{source, label, captured, sent, connected, gap}]}`. `outbox`: `[{id, title, started_at, parts, state: recording\|waiting\|sending\|failed, last_error, replaces, destination: main\|team}]` |
+| POST | `/api/satellite/start` | `{mic_device?, system_device?, title?, consent?, destination?: main\|team}` (default `main`; `409` when this computer has no such destination: no main computer, not in a team, signed out) (device ids from this computer's `/api/devices`) → `{session_id, local_id, streaming}`. Connected: the main computer starts a browser-style recording (`session_id` is its meeting) and the PCM is streamed to `/api/record/{id}/{source}`; otherwise `streaming` is false and the recording is kept here |
+| POST | `/api/satellite/stop` | `{notes?}` → `{local_id, session_id, outcome: streamed\|handing_over\|waiting}`. `handing_over`: the stream had a gap, the complete local audio is sent through the hand-off before the main computer transcribes |
+| POST | `/api/satellite/outbox/{id}/new-meeting` | A waiting or refused (`failed`) item goes as a NEW meeting, not as the complete audio of the meeting it streamed into |
+| DELETE | `/api/satellite/outbox/{id}` | Delete a waiting or refused item's audio from this computer for good (`409` while recording or sending) |
+
+The outbox worker retries a waiting item after 1, 2, 5, 10 and 30 minutes and at once when the shell
+reports the main computer back (`PUT /api/system/main`). An item is deleted here only after the main
+computer has answered with its meeting. A refusal other than `409` busy or `429` (and a `409` that says
+the streamed meeting can no longer be replaced) stops the retries: the item stays `failed` with
+`last_error`.
+
+### A team this computer joined: `/api/joined/*`
+The member's half (services/team_member.py, team_move.py, api/routes/team_member.py; docs/team-server.md
+"Members in the app"). **This computer's owner only**: `403` through the tunnel, on the team port, and
+on a computer that hosts a team for anyone but its owner. The window calls them on its OWN backend,
+`http://127.0.0.1:8008`. The membership is in `<data_dir>/team.json` (0600, the member token in it,
+never returned, not backed up).
+
+| Method | Path | What |
+|--------|------|------|
+| GET | `/api/joined` | `{joined, host_name, user: {id, name, role} \| null, reachable, work: here\|host, consent_required, signed_out, pending_moves}`. `consent_required` is the host's rule (its `/health`, else as joined); `signed_out`: the host refused the token |
+| POST | `/api/joined/join` | `{invite, name?}` (the app invite, `<ticket>#<code>`) → the status and `new_api_token` (the token made for this computer by remote access, once; the window must carry it). `409`: this computer uses a main computer, hosts a team, is a team server or is in a team already; `400`: not an invite, or the host refused it |
+| DELETE | `/api/joined` | Leave: tells the host (`DELETE /api/pairing/me`, best effort), hangs up, forgets. Waiting moves stay in the library |
+| PUT | `/api/joined/work` | `{work: "here" \| "host"}`: where a team recording's work runs by default |
+| GET | `/api/joined/moves` | `{pending: [{session_id, name, added_at, attempts, last_error, host_session_id}], moved: [{session_id, host_session_id, name, at}]}` |
+| POST | `/api/joined/moves/{session_id}` | Put a meeting of this library in the team; it moves once nothing works on it and it is transcribed. `409` for one recorded elsewhere (`origin`), shared with this person or not theirs |
+| DELETE | `/api/joined/moves/{session_id}` | Keep a waiting meeting here after all |
+| POST | `/api/joined/moves/{session_id}/consent` | `{consent: all_parties\|in_person\|one_party}`: how the people agreed, when the team asked; logged in the meeting's history, then the move is tried again |
+| ANY | `/api/joined/{path}` | The team's library: forwarded to the host as the member |
+
+The proxy takes only `api/…` (not `api/joined` or `api/record`), `ws`, `ws/…` and `health`; any other
+path, and any `.` or `..` segment, is `404`. It sends the member token and drops the caller's
+`Authorization`, cookies, `Host`, proxy headers and the `token` query parameter (the window's token never
+reaches the host). Bodies and answers stream (audio with ranges, exports, long Ask answers) and
+WebSockets (`/api/joined/ws`, `/api/joined/ws/notes/{id}`) are bridged with their close codes (`4409`
+when the host signed this member out). `409` when not joined or signed out, `502` when the host cannot be
+reached. A `401` from the host never reaches the window (it would read as its own token being refused): it
+is checked once more with `GET /api/pairing/me`, and if the token is gone the membership becomes
+`signed_out` (`409`), else `502`.
+A member revoked on the host reads as "not reachable" instead: the sidecar just stops answering.
+
+The satellite routes above take `destination: team` for a recording streamed to the team (see
+`/api/satellite/start`), and `for_team` on `POST /api/audio/start` marks a recording made here to move
+once transcribed.
+
 ---
 
 
 ### `GET /api/system`
-What this machine can do, for the setup wizard: `{gpu_driver, gpu_stack, parakeet, pipewire, ffmpeg,
+What this machine can do, for the setup wizard: `{gpu_driver, gpu_stack, parakeet, capture, capture_problem, ffmpeg,
 hf_token, onnx_diarizer, transcriber_in_use, diarizer_in_use, platform}`. `gpu_driver` is an NVIDIA
 driver (nvidia-smi or a loadable libcuda); `gpu_stack` means torch and WhisperX are installed;
 `parakeet` means onnx-asr is; `onnx_diarizer` means sherpa-onnx is. `*_in_use` is what runs for the
@@ -926,6 +1127,15 @@ answer has `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`;
   the 20 MiB total; the 20 MiB limit is on padded sizes), `Cache-Control: public, max-age=31536000, immutable`; `404` if the current
   version does not hold it.
 
+`POST …/publication/readers/{rid}/block?hide=0|1` and `POST …/publication/readers/{rid}/unblock` (owner or admin;
+`404` when the meeting has no live publication) turn a reader's comments off or on and answer the `Publication`. Block
+drops the reader's later comment ops (`blocked` in the bridge's result); `hide=1` also hides their existing comments
+(`hidden_at`); unblock leaves hidden comments hidden. The blocks are kept in `publications.blocked_readers`
+(`{rid: {on, name, at}}`), travel with library sync, and are never in the manifest. `POST …/publication/replace`
+(owner or admin; `404` not published, `409` published elsewhere or a publish job already running) answers a `Job`
+(`publish`) whose result is `{publication}`: unpublish, then publish with the stored selection, so the link, keys
+and blocks are new. History: `publication_replaced`.
+
 #### Live publication frames
 
 Between the owner's backend (services/live_publications.py, the bridge) and readers' browsers, through a room
@@ -939,8 +1149,8 @@ backend/tests/vectors/publication_live_v1.json (checked by Python and TypeScript
 | Kind | Name | Direction | Protection | Body |
 | --- | --- | --- | --- | --- |
 | 1 | `VERSION` | owner to readers | signed | `{version, sha256, published_at, expires_at}`: the new manifest's address |
-| 2 | `THREADS` | owner to readers | signed (also the room's snapshot) | reader-started threads, redacted, and `pending` (`{rid: [comment ids]}`) |
-| 3 | `META` | owner to readers | signed | `{comments, follow, at}`; also the heartbeat |
+| 2 | `THREADS` | owner to readers | signed (also the room's snapshot) | reader-started threads, redacted, `pending` (`{rid: [comment ids]}`) and `blocked` (`[rid]`, ids only; absent from an older owner) |
+| 3 | `META` | owner to readers | signed | `{comments, follow, notes, at}`; `notes` = readers may comment on the published notes (absent from an older owner: false); also the heartbeat |
 | 4 | `COMMENT` | reader to owner | boxed to the owner's X25519 key, signed by the reader | `{op: create/reply/edit/delete, id, parent_id, text, name, at, anchor}` |
 
 Owner frames carry an Ed25519 signature that binds the room and the kind; readers check it against the key in the
@@ -1619,7 +1829,7 @@ under pairing above.
 | Method | Path | What, and who |
 |--------|------|---------------|
 | GET | `/api/contacts` | `{me, contacts: [ContactInfo]}`, each with `pull` state. Admin / the desktop |
-| POST | `/api/contacts/codes` | A one-time contact invite `{code, kind: "contact", expires_at, urls, invite}`. Admin; needs an API token and remote access |
+| POST | `/api/contacts/codes` | Body optional `{minutes?}` (5 to 1440, default 60). A one-time contact invite `{code, kind: "contact", expires_at, urls, invite}`. Admin; makes the API token and remote access itself |
 | POST | `/api/contacts/pair` | `{invite}` → `ContactInfo`: redeem the other person's invite. Admin |
 | PATCH | `/api/contacts/{person}` | `{name}`: rename locally (empty = the card's name). Admin |
 | DELETE | `/api/contacts/{person}` | Remove: their CONTACT devices are revoked, their shares end. Admin |
@@ -1659,7 +1869,7 @@ A person's computers keep one library (docs/plans/2026-10-12-hashseq-collaborati
 design"; services/sync_peers.py, services/sync_service.py). Pairing is mutual, from a `sync`
 pairing code: each side records the other as a DESKTOP device and as a sync peer in
 `<data_dir>/sync_peers.json` (0600; it holds the token for the other machine and is not backed
-up). Needs remote access and an API token; every route below answers `409` on a team server.
+up). Pairing makes the API token and remote access itself; every route below answers `409` on a team server.
 
 Each backend PULLS from its peers through the link sidecar's loopback listener for that peer,
 with the token the peer gave it. The routes a peer calls know which peer asks from that token
@@ -1928,6 +2138,11 @@ lines in order, `[{line, done, text, links: [[start, end, url]], frame}]` (`line
 line or its kind, else null). The op `set_kind` `{notes, snapshot, frames, line, kind: "task"|"task_done"}` makes
 that task line open or done and answers like `mark_comment` (`frames` to broadcast, `[]` when it already shows
 `kind`; an unknown, deleted or non-task line is an error). The backend uses it for a tick made outside the editor.
+
+The op `mark_comment_at` `{notes, snapshot, frames, start, end, comment}` marks `comment:<id>` over `[start, end)`, code
+points of the answer's `plain`, after applying `frames`, and answers like `mark_comment`; an empty range, an `end` past
+the text or an empty `comment` is an error. The backend folds, locates a reader's quoted passage in `plain`
+(services/notes_anchor.py) and marks it in one run (`shared_notes` `mark_comment_located`).
 
 ### Sections the backend writes
 

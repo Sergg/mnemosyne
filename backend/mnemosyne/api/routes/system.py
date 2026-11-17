@@ -5,24 +5,50 @@ import ctypes
 import importlib.util
 import platform
 import shutil
+import sys
+from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ... import access
+from ...config import dedicated_team_server, hosts_team, personal_allowed
 from ...jobs import Job
 from ...models.base import ApiModel
 from ...services import link, phonon_install
+from ..auth import require_owner_channel
 from ..context import AppContext, get_ctx
 
 router = APIRouter(prefix="/api", tags=["system"])
 ADMIN = [Depends(access.require_admin)]  # team-wide: an admin's job (access.py)
 
 
+MAC_CAPTURE_PROBLEM = (
+    "Recording on a Mac needs the capture helper, which this build does not include."
+)
+
+
+def _capture() -> tuple[bool, str | None]:
+    """Whether this computer can record, and if not, why."""
+    if sys.platform == "darwin":
+        from ...audio import coreaudio
+
+        if coreaudio.sidecar() and coreaudio.real_capture():
+            return True, None
+        return False, MAC_CAPTURE_PROBLEM
+    if shutil.which("pw-record") and shutil.which("pw-dump"):
+        return True, None
+    return (
+        False,
+        "The PipeWire tools (pw-record and pw-dump) are missing, and recording needs them.",
+    )
+
+
 class SystemInfo(ApiModel):
     gpu_driver: bool  # an NVIDIA driver: nvidia-smi on PATH, or libcuda loadable
     gpu_stack: bool  # torch and WhisperX are installed (the gpu extra)
     parakeet: bool  # onnx-asr is installed (the onnx extra)
-    pipewire: bool  # pw-record and pw-dump are available
+    capture: bool  # this computer can record (Linux: pw-record and pw-dump are available)
+    capture_problem: str | None  # why not, in words for the person; None when it can
     ffmpeg: bool
     hf_token: bool  # needed for speaker identification (pyannote)
     onnx_diarizer: bool  # sherpa-onnx is installed: speakers told apart on the CPU
@@ -76,6 +102,7 @@ async def system_info(ctx: AppContext = Depends(get_ctx)):
     transcriber = await asyncio.to_thread(resolve_transcriber, ctx.settings)
     live = await asyncio.to_thread(resolve_live_transcriber, ctx.settings)
     diarizer = await asyncio.to_thread(resolve_diarizer, ctx.settings)
+    capture, capture_problem = await asyncio.to_thread(_capture)  # a Mac asks the helper
     return SystemInfo(
         onnx_diarizer=_has("sherpa_onnx"),
         transcriber_in_use=transcriber,
@@ -84,7 +111,8 @@ async def system_info(ctx: AppContext = Depends(get_ctx)):
         gpu_driver=_gpu_driver(),
         gpu_stack=_has("torch") and _has("whisperx"),
         parakeet=_has("onnx_asr"),
-        pipewire=bool(shutil.which("pw-record") and shutil.which("pw-dump")),
+        capture=capture,
+        capture_problem=capture_problem,
         ffmpeg=bool(shutil.which("ffmpeg")),
         hf_token=bool(ctx.settings.hf_token),
         platform=f"{platform.system()} {platform.release()}",
@@ -96,6 +124,92 @@ async def system_info(ctx: AppContext = Depends(get_ctx)):
         phonon_installable=phonon_install.uv_binary() is not None,
         summary_merge=link.find_binary() is not None,
     )
+
+
+class SystemRole(ApiModel):
+    # "main": this computer holds the library and does the work. "team": several people sign in
+    # to it (team_mode). "Uses my main computer" is a role of the desktop shell, which alone
+    # knows it is connected to another backend; it is never answered here.
+    role: Literal["main", "team"]
+    hosts_team: bool  # a main computer that also hosts a team (role stays "main")
+    personal: bool  # personal features (sync, pairing, contacts, sharing) exist here
+
+
+@router.get("/system/role", response_model=SystemRole)
+async def system_role(ctx: AppContext = Depends(get_ctx)):
+    s = ctx.settings
+    return SystemRole(
+        role="team" if dedicated_team_server(s) else "main",
+        hosts_team=hosts_team(s),
+        personal=personal_allowed(s),
+    )
+
+
+class MainComputerStatus(ApiModel):
+    connected: bool  # this computer uses a main computer (the shell said so)
+    name: str  # its name ("" when none)
+    url: str  # the desktop shell's tunnel to it ("" when none); the token is never returned
+
+
+class MainComputerRequest(ApiModel):
+    url: str  # the shell's tunnel, http://127.0.0.1:<port>
+    token: str  # the API token the pairing returned
+    name: str = ""
+
+
+def _desktop_app_only(request: Request, ctx: AppContext = Depends(get_ctx)) -> None:
+    """Only the desktop shell on this machine (auth.py `from_desktop_app`): never the network,
+    the team listener or the tunnel, whatever token the request carries."""
+    from ..auth import request_from_desktop_app
+
+    if not request_from_desktop_app(ctx, request):
+        raise HTTPException(status_code=403, detail="Only the desktop app on this computer")
+
+
+SHELL_ONLY = [Depends(_desktop_app_only)]
+# The main computer this one uses is the owner's own business: on a computer that hosts a team
+# the guard comes first, then the shell check.
+MAIN_ONLY = [Depends(require_owner_channel), Depends(_desktop_app_only)]
+
+
+def _main_status(ctx: AppContext) -> MainComputerStatus:
+    main = ctx.main_computer
+    if main is None:
+        return MainComputerStatus(connected=False, name="", url="")
+    return MainComputerStatus(connected=True, name=main.name, url=main.url)
+
+
+@router.get("/system/main", response_model=MainComputerStatus, dependencies=MAIN_ONLY)
+async def get_main_computer(ctx: AppContext = Depends(get_ctx)):
+    """The main computer this one uses, as the desktop shell last said."""
+    return _main_status(ctx)
+
+
+@router.put("/system/main", response_model=MainComputerStatus, dependencies=MAIN_ONLY)
+async def set_main_computer(body: MainComputerRequest, ctx: AppContext = Depends(get_ctx)):
+    """The desktop shell connected to the main computer through remote access (and at each
+    launch): where its tunnel is, the token and the name (services/main_computer.py). Not
+    while this computer is in a team (services/team_member.py): one or the other."""
+    team = ctx.team_member.membership if ctx.team_member is not None else None
+    if team is not None:
+        raise HTTPException(
+            status_code=409, detail=f"This computer is in {team.host_name}: leave the team first"
+        )
+    try:
+        ctx.main_computer_store().set(body.url, body.token, body.name)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    from ...services import satellite
+
+    satellite.service(ctx).kick("main")  # recordings waiting for it go now
+    return _main_status(ctx)
+
+
+@router.delete("/system/main", response_model=MainComputerStatus, dependencies=MAIN_ONLY)
+async def clear_main_computer(ctx: AppContext = Depends(get_ctx)):
+    """The desktop shell disconnected from the main computer (forgot it)."""
+    ctx.main_computer_store().clear()
+    return _main_status(ctx)
 
 
 @router.post("/system/phonon", response_model=Job, dependencies=ADMIN)

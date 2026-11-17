@@ -29,6 +29,10 @@ def ticket(endpoint_id: str) -> str:
     return "endpoint" + base64.b32encode(raw).decode().lower().rstrip("=")
 
 
+async def _stand_in_tunnel(_app) -> int:
+    return 18009
+
+
 class Node:
     """One person's computer: an app with remote access 'running' on a stand-in sidecar."""
 
@@ -45,9 +49,11 @@ class Node:
         self.app = create_app(settings, keystore=MemoryKeyStore())
         self.ctx = self.app.state.ctx
         self.ctx.sync_peers.set_name(f"{name} desk")
+        self.ctx.settings.remote_access = True  # as the sidecar stand-in below implies
         self.ctx.link.status.running = True
         self.ctx.link.status.endpoint_id = self.endpoint
         self.ctx.link.status.ticket = ticket(self.endpoint)
+        self.ctx.tunnel.ensure = _stand_in_tunnel  # no real tunnel listener for a stand-in
         self.ops: list[tuple[str, dict]] = []
         self.unreachable: set[str] = set()  # endpoints dial refuses
         self.tamper_out = None  # (card_args) -> None: change what leaves with `pair`
@@ -368,11 +374,13 @@ async def test_remote_access_must_be_on(nodes):
     invite = await a.code()
     b.ctx.link.status.running = False
     r = await pair(b, invite)
-    assert r.status_code == 409 and "Turn on remote access first" in r.json()["detail"]
+    # Its sidecar is gone and this test has none to start: pairing says why instead of asking
+    # the person to turn anything on.
+    assert r.status_code == 409 and "mnemosyne-link" in r.json()["detail"]
     a.ctx.link.status.running = False
     async with a.client() as c:
         r = await c.post("/api/contacts/codes")
-    assert r.status_code == 409 and "Turn on remote access first" in r.json()["detail"]
+    assert r.status_code == 409 and "mnemosyne-link" in r.json()["detail"]
     nothing_recorded(a, b)
     # A code redeemed while A's remote access is off is refused, not recorded.
     b.ctx.link.status.running = True
@@ -381,7 +389,7 @@ async def test_remote_access_must_be_on(nodes):
     nothing_recorded(a, b)
 
 
-async def test_codes_need_an_api_token_and_the_routes_need_the_admin(nodes):
+async def test_the_routes_need_the_admin_and_a_code_makes_the_api_token(nodes):
     a, _ = nodes
     async with a.client(None) as c:
         for r in (
@@ -393,21 +401,22 @@ async def test_codes_need_an_api_token_and_the_routes_need_the_admin(nodes):
     a.ctx.settings.api_token = ""
     async with a.client(None) as c:
         r = await c.post("/api/contacts/codes")
-    assert r.status_code == 409 and "API token" in r.json()["detail"]
+    assert r.status_code == 200 and a.ctx.settings.api_token  # made, not asked for
 
 
-async def test_pairing_needs_an_api_token_on_both_sides(nodes):
+async def test_pairing_makes_the_api_token_on_both_sides(nodes):
     a, b = nodes
     invite = await a.code()
-    # B has none: it does not even ask.
     b.ctx.settings.api_token = ""
     async with b.client(None) as c:
         r = await c.post("/api/contacts/pair", json={"invite": invite})
-    assert r.status_code == 409 and "API token" in r.json()["detail"]
-    with pytest.raises(contacts.ContactsRefused, match="API token"):
-        await contacts.pair_with_invite(b.ctx, invite)
-    assert [o for o, _ in b.ops if o == "pair"] == []
-    # A lost its token after showing the code: redeeming is refused and the code survives.
+    assert r.status_code == 200, r.text
+    assert b.ctx.settings.api_token  # made here, as A's was when it showed the code
+
+
+async def test_a_side_that_lost_its_token_after_showing_the_code_refuses_to_redeem(nodes):
+    a, b = nodes
+    invite = await a.code()
     b.ctx.settings.api_token = "admin-B"
     a.ctx.settings.api_token = ""
     r = await pair(b, invite)
@@ -484,6 +493,18 @@ async def test_the_pairing_code_response_shape(nodes):
     assert plain.status_code == 200 and plain.json()["kind"] == "contact"
 
 
+async def test_a_contact_invite_takes_a_length(nodes):
+    from datetime import UTC, datetime
+
+    a, _ = nodes
+    async with a.client() as c:
+        day = await c.post("/api/contacts/codes", json={"minutes": 1440})
+        bad = await c.post("/api/contacts/codes", json={"minutes": 2})
+    left = datetime.fromisoformat(day.json()["expires_at"]) - datetime.now(UTC)
+    assert 1439 < left.total_seconds() / 60 <= 1440
+    assert bad.status_code == 422
+
+
 # ---- dialing at startup ---------------------------------------------------------------------
 
 
@@ -526,3 +547,40 @@ async def test_dial_contacts_skips_removed_ones_and_never_raises(nodes, caplog):
     b.ctx.settings.team_mode = True
     await contacts.dial_contacts(b.ctx)  # nothing to do on a team server
     assert b.ops == []
+
+
+async def test_a_hosting_computer_pairs_contacts_but_a_dedicated_server_does_not(nodes):
+    """A computer with a team owner is somebody's computer: its owner pairs contacts as on any
+    other (docs/plans/2026-11-09-team-hosting.md 1(b)); a team member cannot."""
+    a, b = nodes
+    owner = a.ctx.users.add("Corey", "", "admin")
+    member = a.ctx.users.add("Sam", "", "member")
+    a.ctx.settings.team_mode = True
+    a.ctx.settings.team_owner_id = owner.id
+    a.ctx.follow_hosting()
+
+    invite = await a.code()  # the API token is the owner's channel
+    code, _ = a.ctx.users.invite(member.id)
+    _, member_token = a.ctx.users.redeem(code, "browser")
+    async with a.client(None) as c:
+        for r in (
+            await c.post(
+                "/api/contacts/codes", headers={"Authorization": f"Bearer {member_token}"}
+            ),
+            await c.get("/api/contacts", headers={"Authorization": f"Bearer {member_token}"}),
+        ):
+            assert r.status_code == 403
+    assert (await pair(b, invite)).status_code == 200
+    assert [r["person"] for r in a.ctx.repo.contacts()] == [b.person]
+    # The contact's token opens /api/share/ on the host, as that contact.
+    to_a, _ = contacts.tokens(a.ctx.repo.contact(b.person)["secret"], b.person, a.person)
+    async with a.client(None) as c:
+        r = await c.get("/api/share/hello", headers={"Authorization": f"Bearer {to_a}"})
+        assert r.status_code == 200 and r.json()["person"] == a.person
+        # ... and a member's token never opens it.
+        r = await c.get("/api/share/hello", headers={"Authorization": f"Bearer {member_token}"})
+        assert r.status_code in (401, 403)
+    # Without an owner it is a dedicated server again: nothing works.
+    a.ctx.settings.team_owner_id = ""
+    async with a.client() as c:
+        assert (await c.post("/api/contacts/codes")).status_code == 409

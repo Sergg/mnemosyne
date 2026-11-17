@@ -1,0 +1,18 @@
+{
+  "bundle": {
+    "targets": [
+      "app",
+      "dmg"
+    ],
+    "externalBin": [
+      "binaries/mnemosyne-uv",
+      "binaries/mnemosyne-link",
+      "binaries/mnemosyne-capture",
+      "binaries/ffmpeg",
+      "binaries/ffprobe"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "15.4"
+    }
+  }
+}

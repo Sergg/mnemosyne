@@ -5,6 +5,7 @@ import json
 import logging
 import re
 import shutil
+import sys
 import time
 from pathlib import Path
 from typing import Literal
@@ -60,6 +61,9 @@ class StartRecordingRequest(ApiModel):
     device_ids: list[int]
     session_id: str | None = None  # Existing session ID, or create new
     consent: Consent | None = None
+    # Recorded here for the team this computer is in: the meeting moves there once its work is
+    # done (services/team_move.py). Nothing else about the recording changes.
+    for_team: bool = False
 
 
 class StartBrowserRecordingRequest(ApiModel):
@@ -119,6 +123,7 @@ async def _stream_levels(ctx: AppContext, session_id: str, recording, interval: 
     ids = [p.device_id for p in recording.processes]
     health = CaptureHealth({d: recording.labels.get(d, str(d)) for d in ids})
     browser = is_browser(recording)
+    watch_zeros = await _watch_exact_zeros(recording)
     last_audio = time.monotonic()
     try:
         while True:
@@ -136,6 +141,13 @@ async def _stream_levels(ctx: AppContext, session_id: str, recording, interval: 
                 change = health.update(proc.device_id, 0 if pcm is None else pcm.size, exited)
                 if change is not None:
                     _report_health(ctx, session_id, recording, health, change)
+                if proc.device_id in watch_zeros and pcm is not None and pcm.size:
+                    rate = tails[proc.device_id].sample_rate or 1
+                    change = health.observe_silence(
+                        proc.device_id, pcm.size / rate, not bool(pcm.any())
+                    )
+                    if change is not None:
+                        _report_health(ctx, session_id, recording, health, change)
             if levels:
                 ctx.bus.publish({"type": "levels", "session_id": session_id, "levels": levels})
             if browser and time.monotonic() - last_audio > BROWSER_GONE_SECONDS:
@@ -147,6 +159,17 @@ async def _stream_levels(ctx: AppContext, session_id: str, recording, interval: 
                 return
     except asyncio.CancelledError:
         pass
+
+
+async def _watch_exact_zeros(recording) -> set[int]:
+    """Sources whose exact digital silence means a denied permission: macOS system audio."""
+    if sys.platform != "darwin" or is_browser(recording):
+        return set()
+    try:
+        devices = await asyncio.to_thread(_devices)
+    except Exception:
+        devices = {}
+    return {p.device_id for p in recording.processes if source_of(p, devices) == "system"}
 
 
 def _report_health(ctx: AppContext, session_id: str, recording, health, change) -> None:
@@ -212,16 +235,48 @@ async def _apply_calendar(ctx: AppContext, session: Session) -> Session:
 async def start(request: StartRecordingRequest, ctx: AppContext = Depends(get_ctx)):
     if not request.device_ids:
         raise HTTPException(status_code=400, detail="No devices selected")
-    return await _start(
+    if request.for_team:
+        _check_for_team(ctx, request.session_id)
+    started = await _start(
         ctx,
         request.session_id,
         lambda session: begin_recording(ctx, session, request.device_ids),
         request.consent,
     )
+    if request.for_team:
+        _queue_for_team(ctx, started.session_id)
+    return started
+
+
+def _check_for_team(ctx: AppContext, session_id: str | None) -> None:
+    """Before anything is recorded or imported for the team: this computer is in one and the
+    meeting (when it exists) may go there (services/team_move.py)."""
+    moves = ctx.team_moves
+    reason = moves.not_joined()
+    if reason is None and session_id:
+        session = ctx.sessions.get_session(session_id)
+        reason = moves.refusal(session) if session is not None else None
+    if reason:
+        raise HTTPException(status_code=409, detail=reason)
+
+
+def _queue_for_team(ctx: AppContext, session_id: str) -> None:
+    from ...services.team_move import MoveError
+
+    try:
+        ctx.team_moves.queue(session_id)
+    except MoveError as e:  # checked before: only a team left meanwhile
+        logger.warning("Meeting %s not marked for the team: %s", session_id, e.detail)
 
 
 @router.post("/start-browser", response_model=StartRecordingResponse)
-async def start_browser(request: StartBrowserRecordingRequest, ctx: AppContext = Depends(get_ctx)):
+async def start_browser(
+    request: StartBrowserRecordingRequest, http: Request, ctx: AppContext = Depends(get_ctx)
+):
+    # A paired computer streaming its recording here (the next "uses my main computer" task):
+    # its device id goes into the history, so only it may hand the complete audio over later
+    # (api/routes/handoff.py).
+    by_device = (http.scope.get("state") or {}).get("device_id")
     if not request.sources:
         raise HTTPException(
             status_code=400, detail="Nothing to record: no microphone or call audio"
@@ -231,13 +286,22 @@ async def start_browser(request: StartBrowserRecordingRequest, ctx: AppContext =
     return await _start(
         ctx,
         request.session_id,
-        lambda session: begin_recording(ctx, session, [], browser=request),
+        lambda session: begin_recording(ctx, session, [], browser=request, by_device=by_device),
         request.consent,
     )
 
 
 def consent_required(ctx: AppContext) -> bool:
     return ctx.settings.require_consent
+
+
+def log_consent(ctx: AppContext, session_id: str, consent: str, part: int | None = None) -> None:
+    """How the people in a meeting agreed to be recorded, in its history (and so in its record,
+    and wherever the meeting travels)."""
+    from ... import access
+
+    who = access.principal()
+    history.log(ctx, session_id, "consent", part, consent=consent, by=who.name if who else "")
 
 
 async def _start(
@@ -271,18 +335,8 @@ async def _start(
         session = ctx.sessions.get_session(session.id) or session
         started = await begin(session)
         if consent is not None:
-            from ... import access
-
-            who = access.principal()
             recording = ctx.active_recordings.get(session.id)
-            history.log(
-                ctx,
-                session.id,
-                "consent",
-                recording.part if recording else None,
-                consent=consent,
-                by=who.name if who else "",
-            )
+            log_consent(ctx, session.id, consent, recording.part if recording else None)
         return started
     finally:
         ctx.starting.discard(session.id)
@@ -312,6 +366,7 @@ async def begin_recording(
     device_ids: list[int],
     keep_notes: bool = False,
     browser: StartBrowserRecordingRequest | None = None,
+    by_device: str | None = None,
 ) -> StartRecordingResponse:
     output_dir = ctx.settings.recordings_dir / session.id
     if browser is not None:
@@ -362,6 +417,7 @@ async def begin_recording(
         recording.part,
         devices=[recording.labels.get(p.device_id, str(p.device_id)) for p in recording.processes],
         restart=keep_notes,
+        **({"by_device": by_device} if by_device else {}),
     )
     guest_notes.recording_started(ctx, session.id)  # a pending automatic end of a live room is off
     ctx.level_tasks[session.id] = asyncio.create_task(_stream_levels(ctx, session.id, recording))
@@ -403,8 +459,9 @@ async def stop(
     seals and (by default) queues transcription. Encoding a long meeting takes a while (about
     18 s for 30 minutes), and the UI should not wait for it."""
     recording = ctx.active_recordings.get(session_id)
-    if recording is None or not recording.is_recording:
+    if recording is None or not recording.is_recording or not _sees(ctx, session_id):
         raise HTTPException(status_code=404, detail="No active recording for this session")
+    ctx.repo._check_write(session_id)  # reading the meeting is not enough to control its recording
     transcribe = request.transcribe if request is not None else None
     job, want_transcribe = await stop_active(ctx, session_id, transcribe)
     return StopRecordingResponse(
@@ -531,8 +588,9 @@ async def restart(session_id: str, ctx: AppContext = Depends(get_ctx)):
     Save what was recorded and go on recording into the same meeting as its next part, from
     the same devices, found again by name (a recreated node has a new id)."""
     recording = ctx.active_recordings.get(session_id)
-    if recording is None or not recording.is_recording:
+    if recording is None or not recording.is_recording or not _sees(ctx, session_id):
         raise HTTPException(status_code=404, detail="No active recording for this session")
+    ctx.repo._check_write(session_id)  # reading the meeting is not enough to control its recording
     if is_browser(recording):
         raise HTTPException(
             status_code=400, detail="A browser recording reconnects from the browser"
@@ -584,15 +642,21 @@ class ActiveRecording(ApiModel):
     part: int
     live: bool  # live transcription is running
     live_segments: list[LiveSegment] = []  # the live transcript so far
-    problems: dict[str, str] = {}  # device id -> "stopped" | "stalled" (audio/health.py)
+    problems: dict[str, str] = {}  # device id -> "stopped" | "stalled" | "silent" (audio/health.py)
     clock: PartClock | None = None
+
+
+def _sees(ctx: AppContext, session_id: str) -> bool:
+    """May the caller read this recording's meeting (the repository's read rule)? A recording
+    is as private as its meeting: its live transcript most of all."""
+    return ctx.repo.read_scope().everything or ctx.repo.exists(session_id)
 
 
 @router.get("/active", response_model=list[ActiveRecording])
 async def active(ctx: AppContext = Depends(get_ctx)):
     out = []
     for session_id, recording in ctx.active_recordings.items():
-        if not recording.is_recording:
+        if not recording.is_recording or not _sees(ctx, session_id):
             continue
         live = ctx.live.get(session_id)
         segments = (
@@ -621,7 +685,7 @@ async def active(ctx: AppContext = Depends(get_ctx)):
 @router.get("/status/{session_id}", response_model=RecordingStatus)
 async def status(session_id: str, ctx: AppContext = Depends(get_ctx)):
     recording = ctx.active_recordings.get(session_id)
-    if recording is None:
+    if recording is None or not _sees(ctx, session_id):
         return {"session_id": session_id, "is_recording": False, "exists": False}
     return {
         "session_id": session_id,
@@ -796,13 +860,26 @@ async def import_audio(
     name: str | None = Form(None),
     transcribe: bool = Form(True),
     session_id: str | None = Form(None),
+    for_team: bool = Form(False),
     ctx: AppContext = Depends(get_ctx),
 ):
     """Create a session from an uploaded audio/video file and (by default) transcribe it. With
-    `session_id`, the file is added to that meeting as its next part instead."""
+    `session_id`, the file is added to that meeting as its next part instead. `for_team`: the
+    meeting moves to the team this computer is in once its work is done."""
     original = Path(file.filename or "import")
     if original.suffix.lower() not in IMPORT_EXTENSIONS:
         raise HTTPException(status_code=400, detail=f"Unsupported file type {original.suffix!r}")
+    if for_team:
+        _check_for_team(ctx, session_id)
+    imported = await _import_new(ctx, file, original, name, transcribe, session_id)
+    if for_team:
+        _queue_for_team(ctx, imported.session.id)
+    return imported
+
+
+async def _import_new(
+    ctx: AppContext, file, original: Path, name: str | None, transcribe: bool, session_id
+) -> StopRecordingResponse:
     if session_id:
         return await _import_part(ctx, session_id, file, original, transcribe)
 
@@ -875,6 +952,7 @@ async def import_sample(ctx: AppContext = Depends(get_ctx)):
             name="Sample meeting (AMI corpus)",
             transcribe=False,
             session_id=None,
+            for_team=False,  # called directly: the Form default would be truthy
             ctx=ctx,
         )
     sid = result.session.id

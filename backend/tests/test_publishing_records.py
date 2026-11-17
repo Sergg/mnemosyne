@@ -16,6 +16,7 @@ from mnemosyne.services import publishing, records, sharing
 from tests.test_publishing import (  # noqa: F401
     _meeting,
     _publish,
+    _replace,
     fake_cut,
     team,
 )
@@ -119,7 +120,8 @@ def test_each_change_is_sealed_with_a_readable_reason_also_under_a_legal_hold(cl
     seals = _wait_for_seals(ctx, s.id, 3)
     # The content never changed, and still each event is a link in the chain.
     assert [x["reason"] for x in seals] == ["published", "publication updated", "unpublished"]
-    assert len({x["content_hash"] for x in seals}) == 1
+    # (Format 2: the manifest also names the meeting's `rev`, which publishing moves on.)
+    assert len({json.dumps(x["manifest"]["parts"], sort_keys=True) for x in seals}) == 1
     check = records.verify(ctx, s.id)
     assert check.ok and check.seals == 3
     kinds = [e["kind"] for e in ctx.repo.events(s.id)]
@@ -218,3 +220,37 @@ def test_the_record_lists_automatic_versions_and_never_the_owner_keys(client, ct
         assert base64.b64encode(raw).decode() not in seen_in_the_record
     assert pf.encode_key(row["key"]) not in seen_in_the_record
     assert row["token"] not in seen_in_the_record
+
+
+def test_the_block_list_is_in_no_record_and_no_export(client, ctx):  # noqa: F811
+    import httpx
+
+    from tests.test_publishing import FakeHost
+
+    ctx.http_transport = httpx.MockTransport(FakeHost().handler)
+    ctx.settings.publish_host = "https://pub.example.org"
+    s = _meeting(ctx)
+    pub = _publish(client, s.id, where="host", comments=True)
+    rid = "ab" * 8
+    r = client.post(f"/api/sessions/{s.id}/publication/readers/{rid}/block")
+    assert r.status_code == 200 and r.json()["blocked_readers"][0]["rid"] == rid
+    record = records.publications_record(ctx, ctx.repo.get(s.id))
+    assert [p["id"] for p in record] == [pub["id"]]
+    assert "blocked" not in json.dumps(record, default=str) and rid not in json.dumps(
+        record, default=str
+    )
+    assert not any("blocked_readers" in p for p in record)
+
+
+def test_replacing_the_link_is_in_the_chain_and_the_history_and_never_the_key(client, ctx):  # noqa: F811
+    s = _meeting(ctx)
+    old = _publish(client, s.id)
+    _wait_for_seals(ctx, s.id, 1)
+    new = _replace(client, s.id)
+    seals = _wait_for_seals(ctx, s.id, 3)
+    assert [x["reason"] for x in seals] == ["published", "unpublished", "published"]
+    assert records.verify(ctx, s.id).ok
+    (line,) = [e for e in ctx.repo.events(s.id) if e["kind"] == "publication_replaced"]
+    assert line["detail"]["replaces"] == old["id"] and line["detail"]["publication"] == new["id"]
+    row = ctx.repo.live_publication(s.id)
+    assert pf.encode_key(row["key"]) not in json.dumps(ctx.repo.events(s.id), default=str)

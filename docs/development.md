@@ -330,16 +330,18 @@ API_TOKEN=some-long-random-string uv run python main.py --host 0.0.0.0 --port 80
 ```
 
 (or set `api_token` in that machine's `~/.config/mnemosyne/config.toml`). In the app on any other
-machine: Settings → Connection → Backend URL `http://gpu-box:8008`, the token, Connect. Recording and
-echo cancellation happen on the backend's machine; the client works with sessions, imports files, and
-runs summaries. No TLS is provided: use a trusted LAN or Tailscale; [remote-access.md](remote-access.md)
+machine: Settings → Devices and people → Advanced → Connect to a backend by address, Backend URL
+`http://gpu-box:8008`, the token, Connect. Recording and echo cancellation happen on the backend's
+machine; the client works with sessions, imports files, and runs summaries. (A laptop that should
+record with its own microphone into a main computer is paired instead: see
+[remote-access.md](remote-access.md).) No TLS is provided: use a trusted LAN or Tailscale; [remote-access.md](remote-access.md)
 covers Tailscale and pairing phones.
 
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs on every push and PR: backend ruff + pytest (no GPU; ML is faked),
 `pnpm check` + `pnpm build`, Playwright browser tests against a demo-mode backend, and `cargo check`
-for the shell. `.github/workflows/release.yml` builds the deb, rpm and AppImage on `ubuntu-22.04` when
+for the shell. `.github/workflows/release.yml` builds the deb, rpm and AppImage on `ubuntu-22.04` and the signed Mac app (dmg and updater bundle) on `macos-15` when
 a `vX.Y.Z` tag is pushed and attaches them, with a `.sig` per bundle, `latest.json` (the updater
 manifest, from `scripts/updater-manifest.py`) and `SHA256SUMS`, to the GitHub release. Running the
 workflow by hand (`gh workflow run Release`) builds and signs without releasing:

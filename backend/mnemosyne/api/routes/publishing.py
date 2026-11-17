@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.background import BackgroundTask
 
+from ... import access
 from ...jobs import Job
 from ...models.base import ApiModel
 from ...models.publication import (
@@ -23,6 +24,7 @@ from ...models.publication import (
     PublicationSelection,
 )
 from ...services import ours, publication_file, publishing
+from ..auth import is_tunnelled
 from ..context import AppContext, get_ctx
 
 router = APIRouter(tags=["publishing"])
@@ -207,7 +209,11 @@ async def save_file(
     """Write the made file to a path the desktop app's save dialog chose (as a clip's save,
     routes/clips.py), then delete it. Only for a client on this computer: in server mode the
     path would be on the server. Who may is the download's rule (its maker, or an admin)."""
-    if request.client is None or request.client.host not in ("127.0.0.1", "::1", "testclient"):
+    if (
+        request.client is None
+        or request.client.host not in ("127.0.0.1", "::1", "testclient")
+        or is_tunnelled(request.scope)  # another computer through the link sidecar
+    ):
         raise HTTPException(status_code=403, detail="Saving to a path only works on this computer")
     _session(ctx, session_id)
     found = publication_file.find(ctx, session_id, token)
@@ -233,6 +239,57 @@ async def unpublish(session_id: str, request: Request, ctx: AppContext = Depends
         raise HTTPException(status_code=502, detail=str(e)) from e
     if row is None:
         raise HTTPException(status_code=404, detail="This meeting is not published")
+    return publishing.to_model(ctx, row, session, _base(request))
+
+
+@router.post("/api/sessions/{session_id}/publication/replace", response_model=Job)
+async def replace_link(session_id: str, request: Request, ctx: AppContext = Depends(get_ctx)):
+    """Replace the link: unpublish and publish again with the same choices, in one `publish`
+    job whose result is {publication}. The old link dies, readers and their blocks are gone;
+    the new publication has its own link and keys. Owner or admin."""
+    session = _session(ctx, session_id)
+    if not access.can_write(session.owner_id):
+        raise access.Forbidden("Only the meeting's owner or an admin can replace the link")
+    row = ctx.repo.live_publication(session_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="This meeting is not published")
+    if why := publishing.served_elsewhere_message(ctx, row):
+        raise HTTPException(status_code=409, detail=why)
+    if any(j.kind == "publish" for j in ctx.jobs.list(session_id=session_id, active_only=True)):
+        raise HTTPException(status_code=409, detail="This meeting is being published already")
+    base = _base(request)
+
+    async def run(job):
+        return await publishing.replace(ctx, session_id, job, base)
+
+    return ctx.jobs.submit("publish", run, session_id=session_id)
+
+
+@router.post(
+    "/api/sessions/{session_id}/publication/readers/{rid}/block", response_model=Publication
+)
+async def block_reader(
+    session_id: str,
+    rid: str,
+    request: Request,
+    hide: bool = False,
+    ctx: AppContext = Depends(get_ctx),
+):
+    """Turn comments off for one reader of the live publication (`rid`: the id their browser
+    made, see a comment's `rid`): their later comments, edits and deletes are dropped. With
+    `hide=1`, what they wrote is also hidden from the other readers. Owner or admin."""
+    session, row = publishing.block_reader(ctx, session_id, rid, hide=hide)
+    return publishing.to_model(ctx, row, session, _base(request))
+
+
+@router.post(
+    "/api/sessions/{session_id}/publication/readers/{rid}/unblock", response_model=Publication
+)
+async def unblock_reader(
+    session_id: str, rid: str, request: Request, ctx: AppContext = Depends(get_ctx)
+):
+    """Turn comments on again for a reader. Comments hidden by a block stay hidden."""
+    session, row = publishing.unblock_reader(ctx, session_id, rid)
     return publishing.to_model(ctx, row, session, _base(request))
 
 

@@ -9,7 +9,7 @@ import type { RoomSocket } from '$lib/rooms/client';
 import { deriveLiveKeys, openBox, PubKind, signFrame } from '$lib/sealed/signed';
 import { createOp, itemAnchor } from './comments';
 import { b64urlDecode, blobHash, fromHex, parseManifest, type Manifest } from './format';
-import { Follower, POLL_MS, STATUS, parsePending, statusLine, type Gone, type Shown } from './live';
+import { Follower, POLL_MS, STATUS, parseBlocked, parsePending, statusLine, type Gone, type Shown } from './live';
 import { openHosted, type Ready } from './load';
 
 const vec = JSON.parse(
@@ -362,7 +362,7 @@ describe('the room', () => {
 		expect(follower!.following).toBe(false);
 		ws.frame(1, b64urlDecode(vec.samples.meta.envelope_b64url));
 		await settle();
-		expect(follower!.meta).toEqual(JSON.parse(vec.samples.meta.json));
+		expect(follower!.meta).toEqual({ ...JSON.parse(vec.samples.meta.json), notes: false }); // the vector predates `notes`
 		expect(follower!.following).toBe(true);
 		expect(statusLine(follower!.following)).toBe(STATUS.live);
 		ws.serverClose(1006);
@@ -376,6 +376,12 @@ describe('the room', () => {
 		ws.frame(2, await signed(PubKind.META, { at: '2026-11-05T10:00:00Z', comments: true, follow: true }));
 		await settle();
 		expect(follower!.meta?.follow).toBe(false);
+		expect(follower!.meta?.notes).toBe(false); // an older owner sends no `notes`
+		ws.frame(5, await signed(PubKind.META, { at: '2026-11-05T12:00:00Z', comments: true, follow: true, notes: true }));
+		await settle();
+		expect(follower!.meta?.notes).toBe(true);
+		ws.frame(6, await signed(PubKind.META, { at: '2026-11-05T10:30:00Z', comments: false, follow: false }));
+		await settle();
 		ws.frame(3, b64urlDecode(vec.samples.threads.envelope_b64url));
 		await settle();
 		expect(follower!.threads?.at).toBe('2026-11-05T10:22:31Z');
@@ -400,6 +406,30 @@ describe('the room', () => {
 		);
 		await settle();
 		expect(follower!.threads).toMatchObject({ threads: [], pending: { [rid]: ['aaaaaaaaaaaa', 'bbbbbbbbbbbb'] } });
+	});
+
+	it('carries the blocked rids of THREADS, none from an older owner', async () => {
+		const { ws } = await live();
+		ws.frame(1, b64urlDecode(vec.samples.threads.envelope_b64url)); // no `blocked` in it
+		await settle();
+		expect(follower!.threads?.blocked).toEqual([]);
+		ws.frame(
+			2,
+			await signed(PubKind.THREADS, {
+				at: '2026-11-05T10:30:00Z',
+				threads: [],
+				pending: {},
+				blocked: ['ffffffffffffffff', vec.reader.rid]
+			})
+		);
+		await settle();
+		expect(follower!.threads?.blocked).toEqual([vec.reader.rid, 'ffffffffffffffff'].sort());
+	});
+
+	it('reads `blocked` carefully', () => {
+		const rid = 'feedfacefeedface';
+		expect(parseBlocked([rid, 'nope', 3, null, rid, '0123456789abcdef'])).toEqual(['0123456789abcdef', rid]);
+		for (const bad of [undefined, null, 'x', 4, { [rid]: true }]) expect(parseBlocked(bad)).toEqual([]);
 	});
 
 	it('reads `pending` carefully', () => {
@@ -429,7 +459,8 @@ describe('the room', () => {
 		const next = await host.publish(version(5, { summary: 'Pushed.' }));
 		const before = host.manifestCalls.length;
 		ws.frame(1, await signed(PubKind.VERSION, { version: 5, sha256: next.sha, published_at: '2026-11-05T12:00:00Z', expires_at: null }));
-		await settle();
+		// The swap decrypts first: wait for it rather than a fixed time (a busy CI runner is slower).
+		await until(() => swaps.length > 0, 'the new version swapped in');
 		expect(host.manifestCalls.length).toBe(before + 1);
 		const call = host.manifestCalls.at(-1)!;
 		expect(call.init.cache).toBe('no-cache');

@@ -121,8 +121,9 @@ extra out uninstalls it; `onnx` is Parakeet). The `gpu` extra pulls torch
 - This machine runs EasyEffects: recording streams from the mic get rerouted to
   `easyeffects_source`, whose RNNoise outputs exact digital silence when nobody speaks. A −90 dB
   mic level with the mic unmuted is that, not a capture bug.
-- Updates: the Tauri updater (AppImage, deb and rpm) reads `latest.json` from the latest
-  GitHub release; `scripts/updater-manifest.py` writes it in the Release workflow. Bundles are
+- Updates: the Tauri updater (AppImage, deb, rpm and the Mac app) reads `latest.json` from the latest
+  GitHub release; `scripts/updater-manifest.py` writes it in the Release workflow's `assemble` job
+  (after the Linux `bundle` and the `macos` job: the signed Mac app, dmg + `.app.tar.gz`, smoke tested; `darwin-aarch64`). Bundles are
   signed with `~/.tauri/mnemosyne.key`, password in `~/.tauri/mnemosyne.key.password` (repo
   secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; public key in
   tauri.conf.json). A key without a password cannot sign non-interactively (tauri-cli 2.10). Losing the key means shipped apps can never update again.
@@ -194,7 +195,7 @@ extra out uninstalls it; `onnx` is Parakeet). The `gpu` extra pulls torch
 - Reader threads and the manifest are redacted by ONE implementation, `publishing.Redaction` (names, identifiers, the attendee
   list). `threads_for_readers` must keep using it; a second copy would let an owner's reply leak a name the manifest hides.
 - Anything sent to readers of a publication goes through a pub-live frame type with `extra="forbid"` (a test asserts the key set
-  of every outgoing frame). Never add a field to THREADS/META/VERSION that carries text not already in the manifest.
+  of every outgoing frame; META `notes` and THREADS `blocked` are the latest fields). Never add a field to THREADS/META/VERSION that carries text not already in the manifest.
 
 - Never `pgrep`/`pkill` with a pattern that appears in your own command line; use the
   `pgre[p]` bracket trick or `fuser -k <port>/tcp`. A `uv run uvicorn` child survives
@@ -227,6 +228,46 @@ extra out uninstalls it; `onnx` is Parakeet). The `gpu` extra pulls torch
   a new id, so a vanished line's state moves to the line with the same text and owner.
 - `src/lib/notes/ui/` imports only from `src/lib/notes/` (never `$lib/stores`, `$lib/api`, toasts): the guest Vite
   entry bundles it. App-only behaviour comes in through the host and provider objects.
+- The role is DERIVED, never stored: team when `team_mode`, "uses my main computer" when the desktop shell is connected through
+  remote access (`connectionState.remote`/`usesMain`; `GET /api/system/role` answers main|team only, the shell alone knows the
+  third), else main. Do not add a `machine_role` setting; choosing a role in the UI turns on what it needs.
+- Pairing generates the API token (and remote access): the person never types one, and a window that sent none must carry the
+  new one (`preparePairing` in api/backend.ts). The window's own backend's token lives under `mnemosyne.connection.local`
+  (`connectionState.localToken`) because `mnemosyne.connection` holds whatever backend it is connected to now; `useLocal()`
+  restores it, so leaving a main computer does not lock the window out of its own backend.
+- A laptop's recordings stream to the MAIN computer (`/api/record` after `start-browser`) and hand off through
+  `POST /api/connections/handoff`; they are never put into the laptop's own library (no session is made there) and never
+  replace a transcribed meeting's audio. The recorder is services/satellite.py on the laptop's own backend (`/api/satellite/*`,
+  this computer only); the window calls it at `LOCAL_BACKEND` (api/local.ts), not through the main connection.
+- `/api/devices` is AUDIO devices (microphones, sinks); what is connected to this computer (phones, computers, sync peers,
+  contacts) is `/api/connections/devices`. `/api/system`, `/api/system/attach` and `/api/system/main` are in auth.py
+  `LOCAL_PATHS`; `/api/system/main` also refuses everything but the desktop shell.
+
+- Records seals: a change to a sealed part's payload or encoding (storage/records.py PARTS, a summary_data or comment field) changes
+  digests of unchanged meetings. Regenerate backend/tests/vectors/records_v2.json (scripts/make_records_vectors.py) only on purpose,
+  and old seals must keep verifying.
+- Every app write to a sealed part must advance `sync_seq` (`_touch`), or verify shows a false "changed outside the app" (the part
+  differs with an unchanged `rev`). tests/test_record_sealer.py's coverage test checks the write paths; add yours there.
+- Audio is deleted only through `StorageService.delete_audio`: its hook (`seal_erasure`) seals the erasure first. Deleting a file
+  by hand makes the record report it missing.
+
+- Team hosting: every new reader of meetings (route, job, export, index) must go through `repo.read_scope()` / `_sees`;
+  `test_hosting_visibility.py` lists the known readers and fails on an unknown one. A new session-less WebSocket event type is
+  denied to non-owners on a host until it is added to `TEAM_EVENTS` (api/websocket.py). Personal routes take `require_owner_channel`.
+- Team members' apps: a MEMBER device's token (services/pairing.py `MEMBER`, `user_id`) is tunnel-only and never an owner channel: auth.py
+  `_member_principal` also requires hosting and an enabled user, and gives channel `member` (not in `OWNER_CHANNELS`), so every
+  `require_owner_channel` route answers 403 to it. Never accept it on the main port or the team listener.
+- The member's own backend proxies the team under `/api/joined` (api/routes/team_member.py): allowed paths only (`api/...` but not
+  `api/joined`/`api/record`, `ws`, `health`), its own token never forwarded and the member token never given to the window. A new
+  route on the member's backend that must reach the host goes through `TeamMember.destination()`, never a URL from the window.
+- A move (services/team_move.py) deletes the local copy only after the host answered with its id, and the host answers a
+  `transcribed` hand-off only after the audio is saved; recovery never transcribes a meeting whose history has a `handed_over`
+  line with `transcribed` (services/recovery.py). Do not delete or re-transcribe on either side before that.
+- A revoked member's app reads the host as unreachable (the sidecar just stops answering and cannot tell why); only a 401 through a
+  live connection marks `signed_out`. The team is called "Team on <host>" everywhere in the UI (`teamLabel`, teamDestination.ts).
+- The member e2e (tests-e2e/team-members.spec.ts) uses two demo backends, 8078 (host) and 8088 (member), joined through
+  `POST /api/demo/team-host` and `/api/demo/join-team` (routes/demo.py): no sidecar, the member's `TeamMember.listen` is the host's
+  tunnel listener. The window's 127.0.0.1:8008 is rewritten to 8088 by the spec.
 
 ## Roadmap (agreed 2026-09-22)
 
@@ -512,8 +553,11 @@ the owner's machines as the hub. A person key (services/person.py, Ed25519, seal
 at rest, shared by one person's machines through library-sync pairing). Contacts
 (services/contacts.py): signed cards listing a person's machines, a `contact` invite, CONTACT devices
 whose token is derived from a per-pair secret and opens only `/api/share/*` as that contact's
-Principal. Tunnelled TCP reaches the backend from 127.0.0.2 (link sidecar), so it always needs a
-token and never counts as this machine. Owner: `peer_shares`, a signed `SharedMeeting` per share
+Principal. Tunnelled TCP reaches the backend on its own loopback port, the tunnel listener
+(services/tunnel_listener.py, OS-picked, passed as the sidecar's `--tunnel`; `scope["tunnel"]`,
+auth.py `is_tunnelled`), so it always needs a token and never counts as this machine. No fallback
+(it used to come from 127.0.0.2, which macOS cannot bind, and fell back to 127.0.0.1 = this
+machine): no listener, no sidecar. 127.0.0.2 is still tunnelled (an older sidecar). Owner: `peer_shares`, a signed `SharedMeeting` per share
 with only the chosen parts (services/shares.py), `/api/share/changes` and signed contributions
 (comments, done/follow, notes frames) checked before the normal write paths. Recipient:
 `sessions.shared_from`, SharePuller (pull + verify + `apply_shared`), the outbox
@@ -588,7 +632,7 @@ publish host `notes.petty.services` (petty.services, Corey's consultancy), from 
 addresses, Caddy + Let's Encrypt, privacy notice at /privacy, update.sh + hourly timer pulling each release's guest page
 and viewer, no client addresses in logs, Prometheus counts on loopback). n0's relays are no longer a default anywhere.
 services/ours.py resolves relays and hosts: blank `remote_relays` = ours, blank `publish_host`/`guest_host` = ours, else
-none; `use_our_servers` (None = automatic: on, except team servers and `cloud_models` off; an explicit value wins; GET
+none; `use_our_servers` (None = automatic: on, except dedicated team servers (team mode without an owner); an explicit value wins; GET
 shows the effective one). Guest notes: iroh through our relay plus the mirror on our host by default; `relay_kind`
 "ours"/"custom"/"none"; the upload token never goes to our host; publishing preselects "Mnemosyne's server". publish-host
 gained `--write-bytes-per-day` (200 MiB per client, 429 `write_budget`, rooms close 4429) and `--metrics-listen`. link:
@@ -615,7 +659,7 @@ sync, share, bridge, viewer, guest); `img.src` is set only from the provider's o
 address; a blob nothing has shown for 7 days is swept (after one more fold of the meeting); caps 2,000,000 bytes an image,
 50,000,000 a meeting, 25,000,000 a room (2 MiB + 128 KiB sealed a blob), 20 MiB per publication with clips.
 
-Live publications (released as 0.30.0, docs/plans/2026-11-05-live-publications.md, use in docs/publishing.md, bytes in the plan's "Data
+Live publications (released as 0.30.0, M4 in 0.31.0, docs/plans/2026-11-05-live-publications.md, use in docs/publishing.md, bytes in the plan's "Data
 and formats"): a hosted publication can be kept up to date (`PublicationSelection.follow`) and take reader comments
 (`comments`, `moderate`, `moderated_since`); "this computer" and the file never go live. services/live_publications.py has the
 watcher (polls the change log every 5 s; quiet 10 s, `MAX_WAIT` 60 s, `GAP` 30 s; submits the ordinary `publish` job with the
@@ -632,6 +676,15 @@ comments. Comments apply as actor `reader:<rid>`; `comments.approve`/`hide` (`ap
 THREADS. Viewer: viewer/src/live.ts, ReaderComments.svelte; owner side: PublishDialog.svelte, CommentThread.svelte. Unpublish
 deletes the publication, then the room (the plan says room first; the code's order lets a reader who hears 4410 find 410). An older
 host (no pointer route) gives `live = "unsupported"`: versions still upload, viewers poll each minute.
+M4 (released as 0.31.0, docs/plans/2026-11-09-live-publications-m4.md; "this computer" live was dropped): services/room_connection.py
+`RoomConnection` is the one connect loop of guest_notes.Bridge and PubBridge. Readers comment on the published notes
+(target `notes`, META `notes`): services/notes_anchor.py aligns the quoted passage with the document's `plain` and verifies it
+by re-redacting; shared_notes `mark_comment_located` seeds the document, folds and marks through the sidecar op
+`mark_comment_at` (positions in); not placed or no sidecar = the thread on the meeting with "On: ...". Owner blocks:
+`publications.blocked_readers` (`{rid: {on, name, at}}`, synced), `POST .../publication/readers/{rid}/block|unblock`,
+THREADS `blocked`, `RATE_TOTAL` 60 ops per 10 min across readers; blocking stops that browser's comments only (a cleared
+browser is a new rid, nothing stops reading). `POST .../publication/replace` = unpublish then publish (history
+`publication_replaced`; a host failure between leaves it unpublished). `threads_for_guests` drops `hidden_at` comments.
 
 Summaries in the notes (released as 0.29.0, docs/plans/2026-11-04-summaries-in-notes.md): the live copilot adds each new point
 once to the notes under a Copilot heading (`copilot_to_notes`), and a summarize writes a Summary section in its place that
@@ -643,6 +696,73 @@ shared_notes.edit_blocking + `AFTER_FOLD` hooks, services/copilot_notes.py (`Cop
 `shared_from`; readers that must not see the sections read `Session.own_notes` (None = not worked out: use `notes`);
 summary action items in the notes are never notes items; ticks from the notes run outside the notes lock; the
 editor keeps a ref on the line holding the original text and never gives one to a new line.
+
+Records v2 (released as 0.31.0, docs/plans/2026-11-09-records-by-frontier.md): seals over a manifest instead of two hashes. A format 2
+seal (storage/records.py) holds a digest of each part (transcript, summary, summary_data, notes raw markdown, comments, meta,
+external_notes), the plaintext SHA-256 of each audio file, the `erased` list and the meeting's `rev`, chained with
+`chain_hash_v2`; v1 seals verify as before and are upgraded lazily when a record is opened. Verify (services/records.py) reports
+`pending` for app changes not yet sealed (`rev`/`sync_seq` moved on), per-part `parts` and `erased`. The record sealer
+(services/record_sealer.py: quiet 60 s, at most 10 min, skips busy meetings) seals "changed: <parts>", and "up to date" when the
+app touched a meeting without changing a part, so a later outside edit is a problem, not pending. Erasure: `delete_audio`'s hook
+`seal_erasure` makes a pre-seal for never-sealed files, then the erasure seal with the measured sha and `matched`; refused with 409
+(skipped in retention, which writes deletion rows) when it cannot be sealed; combine and encryption on/off keep the chain
+verifiable. Export adds notes.md, comments.json, external_notes.json, summary_data.json, record.json; `mnemosyne-backend records
+verify <zip>` (services/records_check.py; exit 0/1/2, `--json`) checks one offline. RecordsCard shows the pending line and erased
+lines; `adopt_unowned` touches each adopted meeting. The notes' hashseq frontier is deferred (plan section 6).
+
+Devices and people (released as 0.31.0, docs/plans/2026-11-09-connections-design.md): one Settings tab
+"Devices and people" replaces "Server mode", the Remote access box and the pairing steps that named them ("Notes & sharing" became
+"Notes"): This computer (role cards: main / uses my main computer / team server; components/ThisComputer.svelte), My devices (MyDevices.svelte:
+one list from `GET /api/connections/devices`, routes/connections.py; Add a device = a computer invite or a phone QR; "More" = another main
+computer, SyncSettings), People (ContactsSettings + `shared_in_*`), Links for people without Mnemosyne, Advanced (collapsed: Mnemosyne's
+relay and notes server, relays, publish host and token, guest settings, Connect by address, the API token), Team server (team role only).
+Pairing prepares itself (services/pairing_prep.py `prepare_pairing`, `POST /api/pairing/prepare`: API token + remote access + sidecar, or a
+plain 409 reason); `use_our_servers` no longer follows `cloud_models`; the setup wizard asks first "Is this your main computer?"; one Share
+button in the meeting header (ShareButton.svelte: People with Mnemosyne / A link to the live notes / A page / Team members). Uses my main
+computer: the shell (src-tauri/src/remote.rs) keeps the pairing token in remote.json and tells its backend `PUT /api/system/main`; the main
+computer takes `POST /api/connections/handoff` (routes/handoff.py, services/handoff.py: idempotent by handoff id, replaces a streamed meeting's
+audio only before transcription); the laptop's backend records (services/satellite.py, `/api/satellite/*`): streamed to the main computer
+while it is reachable, kept in an outbox (`<data_dir>/outbox/`, retried with backoff) when not; app_watch keeps such a recording alive. UI:
+api/local.ts, stores/satellite.svelte.ts, SatelliteBanner, OutboxList (status bar "n recordings waiting", Send as a new meeting / Discard
+for a refused one), LibraryCopy ("Keep a copy of the library on this laptop" = library sync through the tunnel). Known limits: laptop
+recordings always make a new meeting, no level meters during one, no consent hand-over for offline recordings, no acknowledgement of the last
+bytes in flight at Stop. A laptop paired before this version is paired again once (the token was not kept). e2e: tests-e2e/devices.spec.ts
+(a second demo backend on 8058 for the pairing specs; the laptop window is a stubbed local backend).
+
+Team hosting (released as 0.31.0, docs/plans/2026-11-09-team-hosting.md): a main computer also hosts a team. Roles are derived, never stored:
+`config.hosts_team` (team mode + `team_owner_id`), `personal_allowed` (not a dedicated server), `dedicated_team_server` (team mode, no
+owner); `/api/system/role` and `/api/users/me` say `hosts_team`/`personal`/`owner`, and role `team` is only a dedicated server. The owner
+is a channel, not a user: `scope["state"]["channel"]` + `auth.is_owner_channel`; personal routes (sync, pairing, contacts, connections,
+hand-off, satellite, peer shares, settings writes, `PUT /api/team`) take `require_owner_channel` (403 `OWNER_ONLY`); only the owner can
+be an admin (`services/users.admin_refusal`, 409; CLI `users set-role --for-hosting`). Rows get the owner stamped by `repo.host_owner`.
+Reads go through `access.ReadScope` (member / team_wide / contact / OWN / PERSONAL / VIEW; `access.limited_to` holds a job to one on
+top of the caller, an intersection; services/host_scope.py asks for OWN/PERSONAL/VIEW for vault, digest, Ask, MCP, which sends
+`X-Mnemosyne-Client: mcp`); `repo._sees` is the one SQL condition. Library sync carries OWN meetings only and tombstones keep the
+deleted meeting's owner. Records period and flagged phrases cover team meetings only while hosting (a legal hold holds any meeting).
+Non-owners get `PERSONAL_SETTINGS` at defaults from `GET /api/settings`. Tests: `tests/test_hosting_*.py`, `test_sync_hosting.py`.
+
+Mac app (released as 0.32.0, docs/plans/2026-11-09-macos.md, tester guide docs/macos.md): Apple silicon, macOS 15.4+, signed with a
+stable self-signed certificate (APPLE_CERTIFICATE secrets; CN "Mnemosyne Test Signing") so permissions survive updates, not notarized.
+Recording through the `mnemosyne-capture` sidecar (capture/: cpal microphone; system audio = a global Core Audio process tap in a private
+aggregate device, `system` = device id 1; WAV header identical to pw-record's), backend audio/coreaudio.py behind the darwin switches in
+capture.py/levels.py, caffeinate while recording, a silent-system-audio hint (`capture_health` "silent"). The System Audio Recording prompt
+blocks `AudioDeviceCreateIOProcID` until answered. Not on the Mac: Phonon-2, the built-in summary model, echo cancellation, noise
+suppression. CI: `macos` job, smoke-macos.yml, the Release `macos` job. Confirmed on a tester's Mac 2026-11-10.
+
+Team members in the app (released as 0.32.0; plan docs/plans/2026-11-10-team-members-in-the-app.md, use in docs/team-server.md "Members in the app"):
+a teammate's app (Linux or Mac) joins a team hosted on someone's main computer and shows its own library and the team's one click apart
+(library switch, "Team on <host>"). Join: the host's invite also carries an `app_invite` (`<ticket>#<code>`, routes/users.py); the member's
+backend redeems it through its sidecar (`pair` with `card {"want": "team"}`, services/team_member.py, `<data_dir>/team.json`), the host makes a
+MEMBER device (pairing.py `add_member`, `revoke_members` on disable and sign-out, `DELETE /api/pairing/me` when the app leaves) and the
+sidecar `dial`s the host's tunnel listener on a loopback port. The window never holds the member token: the member's backend proxies the
+team under `/api/joined/*` and the window repoints its one connection (`connectionState.library`, `TEAM_URL`, `LibrarySwitch.svelte`).
+Recording into the team has two work modes (per-member default `team.json work`, per recording in `RecordDestination.svelte`): streamed
+to the host with the laptop recorder, the team as a destination (satellite.py `destination: team`); or recorded and transcribed on the
+member's computer and MOVED (services/team_move.py, `team_moves.json`, hand-off v2 `transcribed` + `session` in routes/handoff.py written by
+sync_state.py `take_document`, as library sync's fast-forward, `Put in the team…` in MeetingActions, `MovingToTeam`, `TeamMembership.svelte`). The host's copy is the
+record: team meetings never leave the host and a member's personal meetings never reach it unless moved. Consent follows the host's rule.
+Browser members from home: Tailscale machine sharing of the host only (docs/team-server.md "Members from home"). e2e as in Gotchas.
+Out of scope: dedicated servers taking app members, more than one team per computer, an offline team cache, Windows.
 
 Candidates next: offline installer (pre-seeded uv cache). Flathub is on hold (Corey, 2026-09-29).
 

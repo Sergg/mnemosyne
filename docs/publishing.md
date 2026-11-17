@@ -7,6 +7,12 @@ it shows, and it is encrypted on your computer before it goes anywhere.
 For how it works inside, see "Publishing" in [architecture.md](architecture.md); for the HTTP
 interface, [api-reference.md](api-reference.md) (Publishing).
 
+To publish, open the meeting's **Share** menu and choose **A page…** (the same dialog is under the
+meeting's "More" menu as **Publish…**). Settings → Devices and people → *Links for people without
+Mnemosyne* holds the defaults (how long new pages last, where they are kept) and lists your
+publications; the publish host, its upload token and Mnemosyne's server switch are under that tab's
+**Advanced**.
+
 ## What a publication is, and what it never contains
 
 A publication is a snapshot of parts of the meeting: the title, date and length, the summary,
@@ -50,11 +56,11 @@ audio is never in it either, except a short clip for each quote you choose to at
 **This computer: who can reach it.** The link's address depends on how others can reach your
 machine, and the dialog says which case you are in (`local_reach`):
 
-- *team*: "Share this computer with my team" is on, so the link uses that listener (Tailscale name
+- *team*: this computer is a team server (Settings → Devices and people → This computer → Team server), so the link uses that listener (Tailscale name
   first, else a LAN address). Everyone who can reach that port can open it.
-- *phone_url*: you set the phone address in Settings; the link uses it.
+- *phone_url*: you set the phone address (Settings → Devices and people → My devices → Add a device → A phone); the link uses it.
 - *this device*: neither is set. The link only works on this computer (127.0.0.1); nobody else can
-  open it. Turn on team sharing, or use a file or a publish host.
+  open it. Make this computer a team server, set a phone address, or use a file or a publish host.
 
 **A file** with no password carries its key inside: anyone holding the file can read it. With a
 password (at least 8 characters) the key is derived from it (PBKDF2-SHA-256, 600,000 rounds) and
@@ -142,7 +148,7 @@ someone shared with you cannot be live either.
 
 Tick **Readers may comment** and anyone with the link can comment on the published page, under a name they
 type the first time. They can comment on a decision, a question, an action item, a quote, a passage of the
-summary, or the meeting as a whole. They can edit and delete their own comments. Nothing proves a name: it is
+summary, a passage of the published notes, or the meeting as a whole. They can edit and delete their own comments. Nothing proves a name: it is
 what the person typed, and your app shows it as "Ana (reader)" with a line saying it came from the published
 link.
 
@@ -160,12 +166,33 @@ link.
 - **A cleared browser is a new reader.** A reader's identity is a key in their browser. Clear the site's
   data, use another device or close a private window, and they are someone new: their old comments stay, but
   they can no longer edit them. You can still delete them.
+- **The notes.** When the notes are published, a reader can select a passage of them and comment. Your app finds
+  that passage in the live notes and marks it like a comment of your own, so the thread shows against the same
+  words for you and for guests. If the passage cannot be found any more, or this computer has no notes engine, the
+  thread stays on the meeting as a whole with the passage quoted ("On: ...").
 - **Caps.** A comment is at most 4,000 characters, a name 80, and a reader can make 20 changes in 10
-  minutes. More are ignored.
+  minutes; all readers together 60 in 10 minutes. More are ignored.
 - **How they travel.** Comments travel as encrypted frames: other readers cannot read a comment from
   the room before you let it out, or edit one that is not theirs. Reader comments are ordinary comments of
   the meeting: they are searchable, sync with your other computer and are in the records export.
 - **Where it applies.** Hosted publications only, as above.
+
+### Blocking a reader
+
+On a reader's comment in the comments panel, **Block** turns comments off for that reader: their later comments, edits and
+deletes are dropped, their page hides the comment buttons and says the owner has turned comments off for them.
+Optionally their existing comments are hidden from the other readers; **Unblock** turns comments on again (hidden
+comments stay hidden until you show them). The history names the reader's id and name.
+
+What it does not do. It does not stop anyone reading: the reader still holds the link and can read every
+version. It identifies a browser, not a person: a reader who clears the site's data, uses another browser or
+device, or opens a private window is someone new and can comment again. Blocking is for a reader who is being a
+nuisance, not for cutting someone off.
+
+**Replace the link** is the way to cut readers off. It unpublishes the publication and publishes it again with the
+same choices: a new link and new keys, the old link answers "gone", and every block and reader identity is
+gone with it. You must send the new link to the readers you still want. If the host fails between the two steps the
+meeting is left unpublished (the history and the dialog say so); publish it again.
 
 ## Team servers
 
@@ -207,14 +234,14 @@ With no `publish_host`, the dialog offers Mnemosyne's server and preselects it (
 holds the same ciphertext any host does and has the same limits plus a per-client write budget of 200 MiB
 per rolling 24 hours (429 `write_budget`). Operator, what is kept and for how long:
 [privacy notice](https://notes.petty.services/privacy), run from [deploy/ours/](../deploy/ours/README.md).
-The upload token for your own host is never sent to it. Turn **Use Mnemosyne's servers** off in Settings
+The upload token for your own host is never sent to it. Turn **Use Mnemosyne's relay and notes server** off (Settings → Devices and people → Advanced)
 and a meeting can be published only from this computer or as a file, unless you set `publish_host`.
 
 ## Running your own publish host
 
 A small Rust program ([`publish-host/`](../publish-host)) behind Caddy stores the encrypted copies
 and serves the viewer page. It has no way to decrypt. Setup, limits, open or closed uploads
-(`PUBLISH_UPLOAD_TOKEN`, entered in Settings as the publish host token) and operation are in
+(`PUBLISH_UPLOAD_TOKEN`, entered under Advanced as the upload token) and operation are in
 [deploy/publish/README.md](../deploy/publish/README.md).
 
 ## The trust note

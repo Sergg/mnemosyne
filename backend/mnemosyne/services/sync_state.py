@@ -1,8 +1,9 @@
 """A meeting as one portable document, and writing one in (library sync).
 
 `export_session` reads everything that travels (models/sync_session.py); `write_session` is the
-apply path for a document that arrived, or a merge of it with ours. The merge itself lives
-elsewhere: this module only reads and writes.
+apply path for a document that arrived, or a merge of it with ours; `take_document` is that
+write plus what follows it for a meeting taken as it came (its notes document adopted). The merge
+itself lives elsewhere: this module only reads and writes.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from __future__ import annotations
 import base64
 import json
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from ..models.live_flag import LiveFlag
 from ..models.session import (
@@ -34,6 +36,9 @@ from ..models.sync_session import (
 from ..models.transcript import TranscriptSegment
 from ..storage.sqlite import SessionRepository
 
+if TYPE_CHECKING:
+    from ..api.context import AppContext
+
 # Two meetings with the same id are one meeting when they started this close together.
 CLASH_SECONDS = 2.0
 
@@ -43,10 +48,14 @@ def _b64(raw) -> str:
     return base64.b64encode(bytes(raw)).decode("ascii") if raw else ""
 
 
-def export_session(repo: SessionRepository, session_id: str, device_id: str) -> SyncSession | None:
+def export_session(
+    repo: SessionRepository, session_id: str, device_id: str, own: str = ""
+) -> SyncSession | None:
     """The meeting as the portable document, or None when there is no such meeting. Its
     origin is `device_id` (this machine's sync id) when it was recorded here ('' in the
-    database), so the receiver can tell whose audio it is."""
+    database), so the receiver can tell whose audio it is. Its owner goes out as '' when it is
+    `own` (this computer's team owner): ownership is each computer's (`write_session`), and an
+    older peer that writes it verbatim must not hand the meeting to a user id of ours."""
     rows = repo.sync_rows(session_id)
     if rows is None:
         return None
@@ -77,7 +86,7 @@ def export_session(repo: SessionRepository, session_id: str, device_id: str) -> 
         speakers_reviewed=bool(r["speakers_reviewed"]),
         agenda=[AgendaItem.model_validate(a) for a in json.loads(r["agenda"] or "[]")],
         meeting_type=r["meeting_type"],
-        owner_id=r["owner_id"],
+        owner_id="" if own and r["owner_id"] == own else r["owner_id"],
         origin_audio=r["audio_file"],
         transcript=[
             TranscriptSegment(
@@ -156,6 +165,7 @@ def export_session(repo: SessionRepository, session_id: str, device_id: str) -> 
                 origin=x["origin"] or device_id,
                 sign_key=_b64(x["sign_key"]),
                 box_key=_b64(x["box_key"]),
+                blocked_readers=json.loads(x.get("blocked_readers") or "{}"),
             )
             for x in rows["publications"]
         ],
@@ -228,6 +238,7 @@ def write_session(
     local_device_id: str,
     vv: dict[str, int],
     bump: bool,
+    owner: str = "",
 ) -> str:
     """Write a meeting that arrived (or a merge of it with ours) into the library; returns
     its id. See `SessionRepository.apply_synced` for what is written and what is left alone.
@@ -238,13 +249,53 @@ def write_session(
     `bump=True` (a merge) counts a new revision of ours in it; `bump=False` stores `vv` as
     given. Both advance the meeting in our change log, so a third machine hears of it.
     `local_device_id` must be the repository's own `device_id` when `bump` is set: the
-    revision is counted under it."""
+    revision is counted under it. `owner`: who a new meeting belongs to here (the team owner,
+    else ''); an existing one keeps its owner, whatever the document says."""
     if bump and repo.device_id != local_device_id:
         raise ValueError("local_device_id is not this repository's device id")
-    origin = "" if s.origin == local_device_id else s.origin
-    sid = repo.apply_synced(s, origin=origin, vv=vv, bump=bump)
+    return _write(repo, s, origin=local_origin(s, local_device_id), vv=vv, bump=bump, owner=owner)
+
+
+def local_origin(s: SyncSession, local_device_id: str) -> str:
+    """The document's origin as this machine stores it: '' when the meeting was recorded here
+    (its origin is our own sync id), else the sender's."""
+    return "" if s.origin == local_device_id else s.origin
+
+
+def _write(
+    repo: SessionRepository, s: SyncSession, *, origin: str, vv: dict[str, int], bump: bool,
+    owner: str,
+) -> str:  # fmt: skip
+    sid = repo.apply_synced(s, origin=origin, vv=vv, bump=bump, owner=owner)
     if s.notes_items is not None:  # an older peer's document has none: ours stay
         repo.set_notes_items(sid, settle_notes_items(repo.notes_items(sid) or [], s.notes_items))
+    return sid
+
+
+def take_document(
+    ctx: AppContext,
+    s: SyncSession,
+    *,
+    origin: str,
+    vv: dict[str, int],
+    bump: bool,
+    owner: str,
+    by: str,
+    adopt: bool = True,
+) -> str:
+    """A meeting document that arrived, written whole with what follows its write: the meeting
+    (`SessionRepository.apply_synced`, with this machine's `origin` for it), its notes items
+    settled against what our notes document derives (`settle_notes_items`), and, with `adopt`,
+    its notes document taken when this machine has none (services/sync_notes.py `adopt`; `by`
+    names the sender in the document's log). Media rows come with the meeting; their bytes are
+    the caller's to fetch or store. Library sync's fast-forwards (services/sync_service.py) and
+    a team member's finished meeting (api/routes/handoff.py, hand-off v2) both write through
+    this. Returns the meeting id."""
+    from . import sync_notes
+
+    sid = _write(ctx.repo, s, origin=origin, vv=vv, bump=bump, owner=owner)
+    if adopt and s.notes_doc is not None:
+        sync_notes.adopt(ctx, sid, s.notes_doc, by)
     return sid
 
 
