@@ -46,6 +46,7 @@ import {
 } from '$lib/app/teamDestination.js';
 import { transcriptState } from '$lib/stores/transcript.svelte.js';
 import { uiState, type ShellStage, type View } from '$lib/stores/ui.svelte.js';
+import { appShortcut } from '$lib/app/shortcuts.js';
 import { contactsState } from '$lib/stores/contacts.svelte.js';
 import { syncState } from '$lib/stores/sync.svelte.js';
 import { updateState } from '$lib/stores/update.svelte.js';
@@ -113,7 +114,14 @@ export async function startRecording(fresh = false, consent?: Consent) {
     return;
   }
   // A computer that uses a main computer records through its own backend, never the main one's.
-  if (connectionState.usesMain) return startSatelliteRecording(consent, 'main');
+  // The meeting open in the window is the main computer's: it is recorded into, as it would be at
+  // the main computer itself. A new one when asked for, when none is open, or when the open one is
+  // shared with me or recorded on another computer (its audio is not there to add a part to).
+  if (connectionState.usesMain) {
+    const open = sessionState.activeSession;
+    const into = fresh || !open || open.shared_from || open.origin ? undefined : open.id;
+    return startSatelliteRecording(consent, 'main', into);
+  }
   // Streamed to the team: the same path, with the team as its destination.
   if (destination === 'team-host') {
     // An untouched draft open in the team's library is the meeting recorded into, not a second one.
@@ -851,17 +859,19 @@ export function runLaunchActionOnce() {
 // ---- keyboard ------------------------------------------------------------------
 
 export function handleKeydown(e: KeyboardEvent) {
-  // A field that used the key itself (the notes editor: Ctrl+B bold, Ctrl+K link, Ctrl+E code).
+  // A field that used the key itself (the notes editor: Ctrl+B bold, Ctrl+K link, Ctrl+E code;
+  // Cmd on a Mac).
   if (e.defaultPrevented) return;
+  const key = appShortcut(e);
   // The palette opens from anywhere, text fields included.
-  if (e.ctrlKey && e.key === 'k') {
+  if (key === 'k') {
     e.preventDefault();
     uiState.paletteOpen = !uiState.paletteOpen;
     return;
   }
   const tag = (e.target as HTMLElement)?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-  if (!e.ctrlKey) return;
+  if (key === null) return;
   const actions: Record<string, () => void> = {
     r: () => {
       if (!audioState.isRecording) startRecording();
@@ -873,7 +883,7 @@ export function handleKeydown(e: KeyboardEvent) {
     m: () => void markMoment(),
     b: () => (uiState.sidebarCollapsed = !uiState.sidebarCollapsed)
   };
-  const action = actions[e.key];
+  const action = actions[key];
   if (action) {
     e.preventDefault();
     action();
