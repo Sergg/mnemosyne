@@ -211,6 +211,12 @@ class Settings(BaseSettings):
     remote_stt_url: str = ""  # e.g. http://127.0.0.1:8484/v1
     remote_stt_model: str = "whisper-1"
     remote_stt_api_key: str = ""
+    # Final transcriptions on another of your computers paired for library sync, with its
+    # engine and GPU: its sync id (services/peer_compute.py), blank = this computer. Live
+    # transcription while recording stays here.
+    transcribe_on: str = ""
+    # When that computer cannot be reached, or fails, transcribe here instead (off: the job fails).
+    transcribe_on_fallback: bool = True
 
     # pyannote diarizer; its embedding model also serves voice profiles under nemotron
     diarization_model: str = "pyannote/speaker-diarization-community-1"
@@ -335,6 +341,16 @@ class Settings(BaseSettings):
     # Unload the speech models after this many minutes without use, freeing GPU memory for
     # other programs; they load again for the next transcription. 0 keeps them loaded.
     unload_models_after_minutes: int = 15
+
+    # Narration voices (docs/plans/2026-11-20-narration-voices.md, synthesis/registry.py):
+    # auto | qwen3 | kitten | demo | none. auto = Qwen3-TTS 1.7B when installed, else KittenTTS 2
+    # (Settings -> Voices).
+    synthesizer: str = "auto"
+    # KittenTTS 2's weights: "" = the lossless default (954 MB), "emb4" = half the size.
+    kitten_weights: str = ""
+    # How names and jargon are said when narrating: `written -> spoken`, one per line
+    # (synthesis/text.py), e.g. "Mnemosyne -> nee-MOSS-ih-nee".
+    narration_pronunciations: str = ""
 
     # Backups (services/backup.py): where they go ("" = ~/Documents/Mnemosyne backups), how
     # often one is made on its own (days; 0 = only when asked) and how many are kept.
@@ -493,6 +509,16 @@ class Settings(BaseSettings):
     def notes_media_dir(self) -> Path:
         """Images in the meetings' notes, a folder per meeting (services/notes_media.py)."""
         return self.data_dir / "notes_media"
+
+    @property
+    def voices_dir(self) -> Path:
+        """Narration voices' clips and prompts, a folder per voice (services/voices.py)."""
+        return self.data_dir / "voices"
+
+    @property
+    def narrations_dir(self) -> Path:
+        """Narrated audio (services/narration.py)."""
+        return self.data_dir / "narrations"
 
     @property
     def db_path(self) -> Path:

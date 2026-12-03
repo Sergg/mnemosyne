@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { providerLabel } from '$lib/app/providers.js';
 	import { getHistory, recoverSession } from '$lib/api/backend.js';
 	import { audioReason } from '$lib/app/access.js';
 	import { groupHistory } from '$lib/app/historyGroups.js';
@@ -171,14 +172,16 @@
 				return `Transcribed (${d.segments} lines)`;
 			case 'flagged_lines_removed':
 				return `Removed ${d.count} line${d.count === 1 ? '' : 's'} marked “Not said” while recording`;
+			case 'live_corrections_kept':
+				return `Kept ${d.count} correction${d.count === 1 ? '' : 's'} made while recording`;
 			case 'transcribe_failed':
 				return `Transcription failed: ${d.error}`;
 			case 'summarized':
-				return `${d.revised ? `Revised (“${d.revised}”)` : 'Summarized'} with ${d.provider}${d.model ? `/${d.model}` : ''}`;
+				return `${d.revised ? `Revised (“${d.revised}”)` : 'Summarized'} with ${providerLabel(String(d.provider))}${d.model ? `/${d.model}` : ''}`;
 			case 'summary_merged': {
 				const n = (d.dropped_kept as number) ?? 0;
 				return (
-					`${d.revised ? `Revised (“${d.revised}”)` : 'Summarized again'} with ${d.provider}${d.model ? `/${d.model}` : ''}; your ${d.kept} edit${d.kept === 1 ? '' : 's'} kept` +
+					`${d.revised ? `Revised (“${d.revised}”)` : 'Summarized again'} with ${providerLabel(String(d.provider))}${d.model ? `/${d.model}` : ''}; your ${d.kept} edit${d.kept === 1 ? '' : 's'} kept` +
 					((d.both as number) > 0 ? ` (${d.both} changed on both sides: worth a look)` : '') +
 					(n > 0 ? `; ${n} item${n === 1 ? '' : 's'} the new summary dropped stayed because you had changed them` : '')
 				);

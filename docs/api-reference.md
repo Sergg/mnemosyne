@@ -878,6 +878,23 @@ button, Ctrl+M, the tray's "Mark this moment", `mnemosyne --mark`). Kept as (par
 `bookmarks`; the summary is told to cover those moments; the Obsidian note lists them.
 Changes publish `{type: "bookmarks", session_id}`.
 
+### Live lines while recording: `GET|POST /api/sessions/{session_id}/live-flags` · `DELETE …/live-flags/{id}` · `GET|PUT /api/sessions/{session_id}/live-edits` · `DELETE …/live-edits/{id}`
+A live line is named by its `source` and the `start`/`end` its `live_segment` event gave (seconds
+into the part), and `part` (left out: the part being recorded now).
+
+- **Not said**: `POST …/live-flags` `{source, start, end, text}` → `LiveFlag`. The final
+  transcription drops that source's lines at least half inside the span (history
+  `flagged_lines_removed`).
+- **Corrected**: `PUT …/live-edits` `{source, start, end, heard, text}` → `LiveEdit {id, source,
+  start, end, part, heard, text, created_at}`, one per line; a second PUT replaces `text` and keeps
+  the first `heard`; `text` equal to what was heard takes the correction back (`null`). While that
+  part is recording, the live transcriber's line gets the text (the copilot and a window that picks
+  the recording up read it). The final transcription makes each changed run of words again in
+  that source's lines overlapping the span, where they have the words that were heard (case and
+  punctuation aside; history `live_corrections_kept`); a final transcript that heard it otherwise
+  is left alone. Corrections stay on the recording computer (transcription runs there).
+  Changes publish `{type: "live_edits", session_id}`.
+
 ### Comments: `GET|POST /api/sessions/{session_id}/comments` · `PATCH|DELETE …/comments/{id}` · `POST …/{id}/resolve|reopen`
 Threads on a meeting (services/comments.py). `GET` → `SessionComments` `{threads: [{root,
 replies}], can_comment}`, oldest first. `POST` `CommentCreate` `{text, target, target_id?,
@@ -1955,6 +1972,89 @@ start, every 30 s, on a poke and after the sidecar dials the peers again; local 
 peers. Meetings from before sync count their revisions under this computer's sync id from the
 first start on.
 
+## Paired computers' models (`/api/compute`)
+
+A computer paired for library sync lends its LLMs and its transcription engine to the person's
+other computers (services/peer_compute.py). Only a sync peer's DESKTOP token is accepted (403
+for anything else, the admin token included; 409 on a dedicated team server; on a computer that
+hosts a team, the owner's channels only, like `/api/sync`). Borrowing (`peer:` providers,
+`transcribe_on`) is off in team mode, hosting included: team meetings never leave the host.
+
+- `GET /api/compute/models` → `{providers: [{provider, models, max_chars}]}`: the lent providers
+  (`vllm`, `ollama`, `local`; never `openai`/`anthropic`, never another computer's), the default
+  provider and model first. `max_chars`: transcript characters per request (0 = no limit).
+- `POST /api/compute/complete` `{provider, model, system, user, think}` → `{text, provider,
+  model}`. Blank provider: the default when lent, else the first lent; blank model: the
+  provider's default or first. 400 for a provider not lent, 502 when it failed here.
+- `POST /api/compute/transcribe` `{sources: [{kind, speaker_label, suffix}], options: {language,
+  min_speakers, max_speakers, echo_dedup, echo_similarity, mic_speech_gate}}` → `{id}`: a task
+  waiting for its audio. `409` when this computer's transcriber cannot do the language (Phonon-2
+  here and a language other than English, blank included), said before any audio is sent.
+- `PUT /api/compute/transcribe/{id}/sources/{n}` (the raw audio as the body) →
+  `{received, started}`: written to the backend's scratch folder as it arrives (never spooled
+  whole), kept there until the job ends. The last source queues a `peer_transcribe` job (no
+  session; it waits for this computer's `transcribe` jobs). `409` for a source already sent or not
+  in the task. An upload that breaks off drops the task; one that stops arriving for 10 minutes
+  is dropped at the next task.
+- `GET /api/compute/transcribe/{id}` → `{id, state, message, progress, engine, error, result}`;
+  `state` is `queued`, `running`, `done`, `failed` or `cancelled`. When done, `result` is
+  `{segments: [TranscriptSegment + source], embeddings, dropped_echo, dropped_noise}`.
+- `DELETE /api/compute/transcribe/{id}`: stop it and forget the result. Only the computer that
+  sent it sees a task.
+
+On the borrowing side, each sync peer is a provider `peer:<sync id>` in `GET /api/models`
+(`label` "<name> (paired computer)", models `<provider>/<model>`), and the setting `transcribe_on`
+(a sync id) sends final transcriptions there, with `transcribe_on_fallback` (default on) to
+transcribe here when it cannot. The result's `embeddings` come with their voice `space`
+(`pyannote`, `wespeaker-r34`), so they are only matched against voices of that space.
+
+## Narration voices
+
+Reading text aloud in a voice the person enrolled (docs/plans/2026-11-20-narration-voices.md;
+services/voices.py, services/narration.py, routes/voices.py). A voice is its owner's alone: every voice and
+narration route answers 404 for anyone else's (an admin may delete a voice, not use it). Long work runs as jobs.
+
+- `GET /api/voices/engine` → `VoiceEngine`: `engine` in use (`qwen3` | `kitten` | `demo` | `none`, setting
+  `synthesizer`; auto prefers Qwen3-TTS), `installable` (uv is here), `can_check_voices` (a speaker embedder
+  runs here), and `engines`, recommended first: `EngineInfo` `{name, title, installed, install_bytes, platform
+  (what an install here uses: linux | linux-cuda | macos), license_name, license_url, open_license,
+  attribution ("Powered by KittenML" for KittenTTS), size_note, recommended}`.
+- `POST /api/voices/engine` `{engine: "qwen3" | "kitten", accept_license}` (admin) → Job
+  `install_voice_engine` into `<data_dir>/tts/<engine>` (services/tts_install.py). KittenTTS needs
+  `accept_license` (400 without). `DELETE /api/voices/engine/{name}` removes one.
+- `GET /api/voices/script` → the guided sentences. `GET /api/voices`, `POST /api/voices` `{name, language}`,
+  `GET|PATCH|DELETE /api/voices/{id}` → `Voice` (`clips`, `seconds` of accepted audio, `consented`, `ready`,
+  `needs` in words, `reference_idx`). `PATCH` takes `{name?, reference_idx?}`: the clip narration copies
+  ("Sounds like me"; -1 lets the engine pick; 400 for a clip that failed its checks). Delete removes every
+  recording and the consent recording; narrations stay.
+- `POST /api/voices/{id}/audio` (multipart `file`, `text`, `single`) → Job `voice_audio`, result `{voice}`. One
+  take with its sentence (`single`), or an upload (up to 15 minutes) cut at quiet moments into 6-20 s pieces.
+  Each piece is checked (level, clipping, noise, speech) and must be the same voice as the accepted ones;
+  refused pieces are kept with `problem` and never used. A piece without `text` is transcribed.
+  `PATCH /api/voices/{id}/clips/{idx}` `{text}` corrects the transcript; `DELETE` removes it;
+  `GET …/clips/{idx}/audio` plays it back. 409 when no speaker embedder runs here.
+- `POST /api/voices/{id}/consent/challenge` `{name?}` → `ConsentChallenge` `{text, words, expires_in}`: a fixed
+  statement with four random words, valid once for 5 minutes. `POST /api/voices/{id}/consent` (multipart
+  `file`, recorded live) → Job `voice_consent`, result `ConsentResult` `{passed, heard, text_match, voice_match,
+  problem, voice}`: every random word heard, 80 % of the statement, and the voice matching the clips at the
+  space's profile threshold.
+- `POST /api/narrations` `NarrationRequest` `{voice_id, source_kind, source_id, text, title, check}` → Job
+  `narrate`, result `{narration_id}`. `source_kind`: `summary`, `notes` (own notes), `followup` (a meeting's,
+  read through the caller's access) | `digest` | `text`. 400 when the voice is not ready or there is nothing to
+  read, 409 without an engine. `check` transcribes each chunk and speaks a wrong one again (`flagged` when
+  both takes are poor).
+- `GET /api/narrations?source_kind&source_id` → the caller's `Narration`s, newest first;
+  `GET|DELETE /api/narrations/{id}`; `GET /api/narrations/{id}/audio` → OGG/Opus (range requests; encrypted
+  files served as plaintext). `Narration.chunks` `[{text, start, end, flagged}]` drive the highlight.
+
+Every narration is tagged `SYNTHETIC=mnemosyne` and watermarked with AudioSeal (both engines). A meeting
+imported from a tagged file gets history `synthetic_audio` and its speakers are never enrolled into voice
+profiles. A meeting's narration logs `narrated` in its history, and is deleted (row and file) with the
+meeting, and with the meeting's audio when that is erased or audio retention removes it. The engine's model
+files are checked against the SHA-256s recorded at install before each start (a `narrate` job fails saying to
+install again when one differs); the engine is stopped after `unload_models_after_minutes` without use, and a
+change of `synthesizer` or `kitten_weights` through `PUT /api/settings` applies to the next narration.
+
 ## WebSocket
 
 ### `ws://127.0.0.1:8008/ws`
@@ -1986,6 +2086,7 @@ Then every backend event, in order:
 | `status` | `session_id`, `message` | Human-readable stage text (`Loading models...`, `Transcribing...`, `Transcription complete`) |
 | `error` | `session_id`, `message` | A stage failed |
 | `live_status` | `session_id`, `message` | Live transcriber state (`Loading live transcriber...`, `Live`) |
+| `live_edits` | `session_id` | A live line was corrected or its correction taken back: read `GET …/live-edits` again |
 | `live_segment` | `session_id`, `source` (`mic`/`system`/`mixed`), `segment` | A provisional segment committed by the live transcriber (absolute times, no words); `speaker` is a saved voice's name, `Speaker N`, or the channel label |
 | `live_relabel` | `session_id`, `old`, `new` | A live speaker was recognised as a saved voice or as a speaker of an earlier part of the meeting, or two live speakers were merged; relabel earlier live lines |
 | `live_labels` | `session_id`, `source`, `labels: [{start, old, new}]` | Some live lines of `source` have a better speaker now: with Nemotron streaming (`live_diarizer`), lines shown before the stream had scored their end; with voice clustering, after re-diarizing the recording so far (every `live_rediarize_seconds`). Give the line starting at `start` and labelled `old` the speaker `new` |

@@ -18,6 +18,7 @@ from .routes.bookmarks import router as bookmarks_router
 from .routes.calendar import router as calendar_router
 from .routes.clips import router as clips_router
 from .routes.comments import router as comments_router
+from .routes.compute import router as compute_router
 from .routes.connections import router as connections_router
 from .routes.contacts import router as contacts_router
 from .routes.demo import router as demo_router
@@ -32,6 +33,7 @@ from .routes.handoff import router as handoff_router
 from .routes.history import router as history_router
 from .routes.integrations import router as integrations_router
 from .routes.jobs import router as jobs_router
+from .routes.live_flags import edits_router as live_edits_router
 from .routes.live_flags import router as live_flags_router
 from .routes.local_model import router as local_model_router
 from .routes.mobile import router as mobile_router
@@ -62,6 +64,7 @@ from .routes.team import router as team_router
 from .routes.team_member import router as team_member_router
 from .routes.topics import router as topics_router
 from .routes.users import router as users_router
+from .routes.voices import router as voices_router
 from .websocket import router as ws_router
 
 
@@ -78,7 +81,7 @@ def create_app(settings: Settings | None = None, keystore=None) -> FastAPI:
             watching[1].cancel()
         await ctx.shutdown()
 
-    app = FastAPI(title="Mnemosyne Backend", version="0.33.0", lifespan=lifespan)
+    app = FastAPI(title="Mnemosyne Backend", version="0.35.1", lifespan=lifespan)
     app.state.ctx = ctx
     app.add_middleware(
         CORSMiddleware,
@@ -122,6 +125,7 @@ def create_app(settings: Settings | None = None, keystore=None) -> FastAPI:
     app.include_router(bookmarks_router)
     app.include_router(comments_router)
     app.include_router(live_flags_router)
+    app.include_router(live_edits_router)
     app.include_router(assets_router)
     app.include_router(external_notes_router)
     app.include_router(glossary_router)
@@ -140,7 +144,9 @@ def create_app(settings: Settings | None = None, keystore=None) -> FastAPI:
     app.include_router(contacts_router)
     app.include_router(demo_router)
     app.include_router(sync_router)
+    app.include_router(compute_router)
     app.include_router(users_router)
+    app.include_router(voices_router)
     app.include_router(system_router)
     app.include_router(storage_router)
     app.include_router(history_router)

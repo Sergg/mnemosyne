@@ -154,7 +154,8 @@ def transcribe_session(
                 ctx.update(message)
                 ctx.emit({"type": "status", "session_id": session_id, "message": message})
 
-            engine = await app.models.ensure_loaded(on_download=downloading)
+            # Ours, or a paired computer's (`transcribe_on`, services/peer_compute.py).
+            engine = await app.models.job_engine(on_download=downloading, session_id=session_id)
 
             ctx.update("Transcribing...")
             ctx.emit({"type": "status", "session_id": session_id, "message": "Transcribing..."})
@@ -175,6 +176,7 @@ def transcribe_session(
 
             segments = list(kept)
             flagged_removed = 0
+            corrected = 0
             # The voices of the parts kept, by voice space: {space: {label: vector}}.
             voices = app.repo.get_session_voices(session_id) if kept else {}
             n_sources = 0
@@ -220,6 +222,9 @@ def transcribe_session(
                 # Lines marked "Not said" while recording (keyboard noise heard as "yeah").
                 new, gone = live_flags.apply(app, session_id, part, new, engine)
                 flagged_removed += gone
+                # Lines corrected while recording: the same corrections where it heard the same.
+                new, fixed = live_flags.apply_edits(app, session_id, part, new, engine)
+                corrected += fixed
                 part_embeddings = dict(getattr(engine, "last_speaker_embeddings", {}) or {})
                 # Voices made by an engine that names no space are pyannote's, as they always were.
                 space = getattr(engine, "last_speaker_space", "") or PYANNOTE_SPACE
@@ -320,6 +325,8 @@ def transcribe_session(
             save(segments)
             if flagged_removed:
                 history.log(app, session_id, "flagged_lines_removed", count=flagged_removed)
+            if corrected:
+                history.log(app, session_id, "live_corrections_kept", count=corrected)
             from . import records
 
             await asyncio.to_thread(records.seal, app, session_id, "transcribed")
@@ -357,6 +364,8 @@ def transcribe_session(
             save(transcribed)
             if flagged_removed:
                 history.log(app, session_id, "flagged_lines_removed", count=flagged_removed)
+            if corrected:
+                history.log(app, session_id, "live_corrections_kept", count=corrected)
             records.seal(app, session_id, "transcribed")  # the loop may be closing: not in a thread
             history.log(
                 app, session_id, "transcribed", parts=todo, segments=len(transcribed), names=False

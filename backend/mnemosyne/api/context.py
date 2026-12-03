@@ -143,14 +143,26 @@ class AppContext:
     # services/team_move.py TeamMoves: meetings recorded here for that team, moved there once
     # their work is done (<data_dir>/team_moves.json); set by build().
     team_moves: Any = None
+    # services/peer_compute.py: transcriptions run here for the paired computers, and the
+    # `peer:<id>` LLM providers that reach theirs.
+    compute_host: Any = None
+    peer_providers: Any = None
 
     def __post_init__(self) -> None:
+        from ..services import peer_compute
+
         self.summarizer.name_source = self.known_names
+        self.compute_host = peer_compute.ComputeHost(self)
+        self.peer_providers = peer_compute.PeerProviders(self)
+        self.summarizer.peer_source = self.peer_providers
+        self.models.remote = lambda ours, sid=None: peer_compute.remote_engine(self, ours, sid)
+        self.jobs.share_limit("peer_transcribe", "transcribe")
         self.sessions.type_source = lambda: available_types(self.settings)
         self.sessions.is_recording = lambda sid: sid in self.active_recordings
         self.repo.on_new_session = self._new_session
         self.repo.after_summary = self._summary_changed
-        self.sessions.before_delete = self._forget_publications
+        self.sessions.before_delete = self._before_meeting_delete
+        self.storage.after_erase = self._forget_narrations
         # Edits in the notes' Summary section flow back into the summary from the first fold.
         from ..services import notes_summary
 
@@ -171,6 +183,24 @@ class AppContext:
                     logger.info("Gave %d meetings without an owner to the host's owner", n)
             except Exception:
                 logger.warning("Could not adopt meetings without an owner", exc_info=True)
+
+    def on_loop(self, fn, *args) -> bool:
+        """Run `fn(*args)` on the event loop: now when one is running here, soon from a worker
+        thread (library sync and combining delete meetings in `asyncio.to_thread`). False when
+        there is no loop to hand it to (before startup, after shutdown)."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            loop = self._loop
+            if loop is None or loop.is_closed():
+                return False
+            try:
+                loop.call_soon_threadsafe(fn, *args)
+            except RuntimeError:  # closed meanwhile
+                return False
+            return True
+        fn(*args)
+        return True
 
     def _summary_changed(self, session_id: str) -> None:
         """The repository wrote a meeting's summary (from any thread): its notes' Summary
@@ -213,6 +243,29 @@ class AppContext:
         )
         self._summary_syncs.add(task)
         task.add_done_callback(self._summary_syncs.discard)
+
+    def _forget_narrations(self, session_id: str) -> None:
+        from ..services import narration
+
+        narration.forget_meeting(self, session_id)
+
+    def _before_meeting_delete(self, session_id: str):
+        """Before a meeting is deleted: what to do once it is. Its publications and guest notes
+        (`_forget_publications`), then its narrations, which go even when those could not."""
+        try:
+            publications = self._forget_publications(session_id)
+        except Exception:
+            logger.warning("Could not prepare %s for deletion", session_id, exc_info=True)
+            publications = None
+
+        def after() -> None:
+            try:
+                if publications is not None:
+                    publications()
+            finally:
+                self._forget_narrations(session_id)
+
+        return after
 
     def _forget_publications(self, session_id: str):
         from ..services import guest_notes
@@ -434,6 +487,7 @@ class AppContext:
             self.submit_supervision_scan()
         self.summarizer = SummarizationService(settings)
         self.summarizer.name_source = self.known_names
+        self.summarizer.peer_source = self.peer_providers
         self.speakers.threshold = settings.speaker_match_threshold
         if (settings.semantic_search, settings.embedding_model) != (
             self.index.enabled,
@@ -446,6 +500,13 @@ class AppContext:
         if calendar_source(settings) != self.calendar.source:
             self.calendar = CalendarService(calendar_source(settings))
         await self.models.apply_settings(settings)
+        if (settings.synthesizer, settings.kitten_weights) != (
+            before.synthesizer,
+            before.kitten_weights,
+        ):
+            from ..services import narration
+
+            narration.forget_engine(self)  # built from the new choice on the next narration
         await self.apply_remote_access()
 
     def submit_supervision_scan(self):
@@ -644,8 +705,12 @@ class AppContext:
         while True:
             await asyncio.sleep(interval_seconds)
             try:
-                await self.models.unload_if_idle(busy=self.busy())
+                busy = self.busy()
+                await self.models.unload_if_idle(busy=busy)
+                from ..services import narration
                 from ..services.local_llm import manager
+
+                await narration.unload_if_idle(self, busy=busy)
 
                 idle = self.settings.unload_models_after_minutes * 60
                 if not self.jobs.list(active_only=True):
@@ -909,6 +974,9 @@ class AppContext:
             await self.team_moves.stop()
         await self.jobs.shutdown()
         await self.models.unload()
+        from ..services import narration
+
+        await narration.unload(self)
         from ..services import guest_notes, shared_notes
 
         self._loop = None  # nothing is scheduled any more
