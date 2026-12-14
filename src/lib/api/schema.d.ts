@@ -319,6 +319,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/audio/keep/{session_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Keep Recording
+         * @description Keep recording: no stop for silence for the rest of this recording.
+         */
+        post: operations["keep_recording_api_audio_keep__session_id__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/audio/level/{device_id}": {
         parameters: {
             query?: never;
@@ -470,6 +490,32 @@ export interface paths {
          *     18 s for 30 minutes), and the UI should not wait for it.
          */
         post: operations["stop_api_audio_stop__session_id__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/audio/virtual-mic": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Virtual Mic State
+         * @description The virtual microphone, for the desktop shell's tray item (token-free from this machine:
+         *     auth.py LOCAL_PATHS).
+         */
+        get: operations["virtual_mic_state_api_audio_virtual_mic_get"];
+        put?: never;
+        /**
+         * Virtual Mic Set
+         * @description Turn the virtual microphone on or off with its saved choices (tray, `mnemosyne --mic`):
+         *     the echo canceller as POST /echo-cancel with only `enabled`.
+         */
+        post: operations["virtual_mic_set_api_audio_virtual_mic_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1050,6 +1096,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/export/markdown": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Export Many Markdown
+         * @description Several meetings as one markdown file or a zip (the "Export meetings" dialog). The file
+         *     itself, with its name in content-disposition.
+         */
+        post: operations["export_many_markdown_api_export_markdown_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/export/markdown/save": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Save Many Markdown
+         * @description The same, written to a path the desktop app's save dialog chose (this computer only).
+         */
+        post: operations["save_many_markdown_api_export_markdown_save_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/export/obsidian/all": {
         parameters: {
             query?: never;
@@ -1395,6 +1482,26 @@ export interface paths {
          * @description Free the disk space a downloaded model takes.
          */
         delete: operations["remove_api_local_model__model_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/meeting-types/presets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Presets
+         * @description Starter types to copy into Settings → Meeting types (never applied directly).
+         */
+        get: operations["list_presets_api_meeting_types_presets_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -2112,7 +2219,12 @@ export interface paths {
         delete: operations["detach_api_sessions__session_id__assets__asset_id__delete"];
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Set Context
+         * @description What a resource is for in this meeting ("the deck we went through", "the ticket Sam
+         *     mentioned"): the summary is told, so it can point to the resource where it comes up.
+         */
+        patch: operations["set_context_api_sessions__session_id__assets__asset_id__patch"];
         trace?: never;
     };
     "/api/sessions/{session_id}/attendees": {
@@ -2469,7 +2581,32 @@ export interface paths {
          */
         get: operations["export_markdown_api_sessions__session_id__export_markdown_get"];
         put?: never;
-        post?: never;
+        /**
+         * Export Markdown Parts
+         * @description The meeting as a markdown file with the chosen parts (download, clipboard).
+         */
+        post: operations["export_markdown_parts_api_sessions__session_id__export_markdown_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/export/markdown/save": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Save Markdown
+         * @description Write the markdown file to a path the desktop app's save dialog chose (as a clip's save,
+         *     routes/clips.py). Only for a client on this computer.
+         */
+        post: operations["save_markdown_api_sessions__session_id__export_markdown_save_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2487,6 +2624,40 @@ export interface paths {
         put?: never;
         /** Export To Obsidian */
         post: operations["export_to_obsidian_api_sessions__session_id__export_obsidian_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/export/subtitles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Export Subtitles */
+        post: operations["export_subtitles_api_sessions__session_id__export_subtitles_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/export/subtitles/save": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Save Subtitles */
+        post: operations["save_subtitles_api_sessions__session_id__export_subtitles_save_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2824,6 +2995,27 @@ export interface paths {
         /** Set Meeting Type */
         put: operations["set_meeting_type_api_sessions__session_id__meeting_type_put"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/meeting-type/series": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Use For Series
+         * @description Every meeting of this meeting's calendar series gets the type (MeetingType.match_series),
+         *     this one included. A series belongs to one type: it leaves any other.
+         */
+        post: operations["use_for_series_api_sessions__session_id__meeting_type_series_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3466,6 +3658,43 @@ export interface paths {
          * @description Queue a transcription job for the session's recorded audio.
          */
         post: operations["transcribe_api_sessions__session_id__transcribe_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/type-suggestion": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Suggestion
+         * @description The type suggested during the meeting's recording, while it has none ("" type).
+         */
+        get: operations["get_suggestion_api_sessions__session_id__type_suggestion_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/type-suggestion/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Dismiss Suggestion */
+        post: operations["dismiss_suggestion_api_sessions__session_id__type_suggestion_dismiss_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4973,6 +5202,8 @@ export interface components {
             };
             /** Session Id */
             session_id: string;
+            /** Silence Stop At */
+            silence_stop_at: number | null;
             /** Started At */
             started_at: number;
         };
@@ -5079,6 +5310,11 @@ export interface components {
          */
         Asset: {
             /**
+             * Context
+             * @default
+             */
+            context: string;
+            /**
              * Created At
              * Format: date-time
              */
@@ -5169,8 +5405,68 @@ export interface components {
             /** Rid */
             rid: string;
         };
+        /**
+         * BoardItem
+         * @description A point, decision, action item, question or parked subject of the copilot board
+         *     (services/copilot_board.py).
+         */
+        BoardItem: {
+            /**
+             * Answer
+             * @default
+             */
+            answer: string;
+            /** Answered At */
+            answered_at: number | null;
+            /** At */
+            at: number | null;
+            /** Id */
+            id: string;
+            /** Owner */
+            owner: string | null;
+            /**
+             * Section
+             * @default
+             */
+            section: string;
+            /** Text */
+            text: string;
+        };
+        /**
+         * BoardThread
+         * @description One topic of the meeting, in time order.
+         */
+        BoardThread: {
+            /** Actions */
+            actions: components["schemas"]["BoardItem"][];
+            /** Agenda */
+            agenda: number[];
+            /** Decisions */
+            decisions: components["schemas"]["BoardItem"][];
+            /** Id */
+            id: string;
+            /** Points */
+            points: components["schemas"]["BoardItem"][];
+            /** Questions */
+            questions: components["schemas"]["BoardItem"][];
+            /** Started At */
+            started_at: number | null;
+            /**
+             * Status
+             * @default active
+             * @enum {string}
+             */
+            status: "active" | "done";
+            /** Title */
+            title: string;
+        };
         /** Body_add_file_api_assets_file_post */
         Body_add_file_api_assets_file_post: {
+            /**
+             * Context
+             * @default
+             */
+            context: string;
             /**
              * File
              * Format: binary
@@ -5860,6 +6156,11 @@ export interface components {
             contacts: components["schemas"]["ContactInfo"][];
             me: components["schemas"]["ContactsMe"];
         };
+        /** ContextUpdate */
+        ContextUpdate: {
+            /** Context */
+            context: string;
+        };
         /**
          * Contribution
          * @description One signed piece of work by a recipient on a meeting shared with them.
@@ -5937,18 +6238,43 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "summary" | "decision" | "action" | "question";
+            kind: "summary" | "decision" | "action" | "question" | "topic" | "answer";
             /** N */
             n: number;
             /** Owner */
             owner: string | null;
             /** Text */
             text: string;
+            /**
+             * Thread
+             * @default
+             */
+            thread: string;
         };
         /** CopilotAskRequest */
         CopilotAskRequest: {
             /** Question */
             question: string;
+        };
+        /**
+         * CopilotBoard
+         * @description The live copilot's notes as topics (services/copilot_board.py): what is discussed now,
+         *     the topics so far with their items, and the subjects set aside.
+         */
+        CopilotBoard: {
+            /**
+             * Next Id
+             * @default 1
+             */
+            next_id: number;
+            /** Now */
+            now: string | null;
+            /** Parked */
+            parked: components["schemas"]["BoardItem"][];
+            /** Threads */
+            threads: components["schemas"]["BoardThread"][];
+            /** Watch */
+            watch: components["schemas"]["WatchItem"][];
         };
         /** CopilotItem */
         CopilotItem: {
@@ -5968,6 +6294,7 @@ export interface components {
             added: components["schemas"]["CopilotAdded"][];
             /** Agenda Covered */
             agenda_covered: number[];
+            board: components["schemas"]["CopilotBoard"] | null;
             /** Decisions */
             decisions: string[];
             /**
@@ -6075,6 +6402,23 @@ export interface components {
             decision_id: string;
             /** Session Id */
             session_id: string;
+        };
+        /** DefaultMicStatus */
+        DefaultMicStatus: {
+            /** Active */
+            active: boolean;
+            /** Enabled */
+            enabled: boolean;
+            /** Pending */
+            pending: boolean;
+            /** Previous */
+            previous: string | null;
+            /** Previous Description */
+            previous_description: string | null;
+            /** Reason */
+            reason: string | null;
+            /** Supported */
+            supported: boolean;
         };
         /** Deletion */
         Deletion: {
@@ -6208,6 +6552,8 @@ export interface components {
         EchoCancelRequest: {
             /** Enabled */
             enabled: boolean;
+            /** Make Default */
+            make_default?: boolean | null;
             /** Mic */
             mic?: string | null;
             /** Noise Suppression */
@@ -6221,8 +6567,13 @@ export interface components {
         EchoCancelResponse: {
             /** Active */
             active: boolean;
+            default_mic: components["schemas"]["DefaultMicStatus"];
             /** Enabled */
             enabled: boolean;
+            /** Listening To */
+            listening_to: string | null;
+            /** Listening To Description */
+            listening_to_description: string | null;
             /** Mic */
             mic: string | null;
             /** Mic Description */
@@ -6232,6 +6583,10 @@ export interface components {
             pending_mic: string | null;
             /** Reason */
             reason: string | null;
+            /** Source Description */
+            source_description: string | null;
+            /** Source Name */
+            source_name: string | null;
             /** Source Node Id */
             source_node_id: number | null;
             /** Supported */
@@ -6785,6 +7140,13 @@ export interface components {
             /** Role */
             role: string;
         };
+        /** KeepRecordingResponse */
+        KeepRecordingResponse: {
+            /** Kept */
+            kept: boolean;
+            /** Session Id */
+            session_id: string;
+        };
         /** LegalHoldRequest */
         LegalHoldRequest: {
             /** Reason */
@@ -6831,6 +7193,11 @@ export interface components {
         };
         /** LinkCreate */
         LinkCreate: {
+            /**
+             * Context
+             * @default
+             */
+            context: string;
             /** Session Id */
             session_id?: string | null;
             /**
@@ -6990,6 +7357,43 @@ export interface components {
             /** Url */
             url: string;
         };
+        /** ManyMarkdownRequest */
+        ManyMarkdownRequest: {
+            /**
+             * Format
+             * @default combined
+             * @enum {string}
+             */
+            format: "combined" | "zip";
+            /**
+             * Obsidian
+             * @default false
+             */
+            obsidian: boolean;
+            /** Parts */
+            parts: ("properties" | "participants" | "summary" | "decisions" | "action_items" | "open_questions" | "agenda" | "resources" | "bookmarks" | "notes" | "other_notes" | "transcript")[];
+            /** Session Ids */
+            session_ids: string[];
+            transcript?: components["schemas"]["TranscriptOptions"];
+        };
+        /** MarkdownExport */
+        MarkdownExport: {
+            /** Filename */
+            filename: string;
+            /** Markdown */
+            markdown: string;
+        };
+        /** MarkdownExportRequest */
+        MarkdownExportRequest: {
+            /**
+             * Obsidian
+             * @default false
+             */
+            obsidian: boolean;
+            /** Parts */
+            parts: ("properties" | "participants" | "summary" | "decisions" | "action_items" | "open_questions" | "agenda" | "resources" | "bookmarks" | "notes" | "other_notes" | "transcript")[];
+            transcript?: components["schemas"]["TranscriptOptions"];
+        };
         /** Me */
         Me: {
             /** Cloud Models */
@@ -7049,14 +7453,33 @@ export interface components {
         };
         /**
          * MeetingType
-         * @description Settings for a kind of meeting, chosen by its title (services/meeting_types.py).
+         * @description A kind of meeting and its playbook (services/meeting_types.py, docs/plans/
+         *     2026-12-07-meeting-type-playbooks.md): how it is recognized, what it prepares and what its
+         *     summary holds. Every field but the name is optional.
          */
         MeetingType: {
+            /**
+             * Agenda Template
+             * @default
+             */
+            agenda_template: string;
             /**
              * Auto Record
              * @default false
              */
             auto_record: boolean;
+            /** Board Sections */
+            board_sections?: string[];
+            /**
+             * Carry Open Items
+             * @default true
+             */
+            carry_open_items: boolean;
+            /**
+             * Followup Style
+             * @default
+             */
+            followup_style: string;
             /**
              * Instructions
              * @default
@@ -7072,6 +7495,18 @@ export interface components {
              * @default
              */
             match: string;
+            /**
+             * Match Organizations
+             * @default
+             */
+            match_organizations: string;
+            /**
+             * Match People
+             * @default
+             */
+            match_people: string;
+            /** Match Series */
+            match_series?: string[];
             /** Name */
             name: string;
             /**
@@ -7080,10 +7515,26 @@ export interface components {
              */
             obsidian_folder: string;
             /**
+             * Preset
+             * @default
+             */
+            preset: string;
+            /** Resources */
+            resources?: components["schemas"]["TypeResource"][];
+            /** Sections */
+            sections?: components["schemas"]["TypeSection"][];
+            /**
+             * Series Memory
+             * @default true
+             */
+            series_memory: boolean;
+            /**
              * Summary Style
              * @default
              */
             summary_style: string;
+            /** Watch For */
+            watch_for?: string[];
         };
         /** MeetingTypeChoice */
         MeetingTypeChoice: {
@@ -8386,6 +8837,22 @@ export interface components {
             /** Repo */
             repo: string;
         };
+        /**
+         * ResourceMention
+         * @description Where a resource attached to the meeting came up (services/assets.py): the summary model
+         *     says so; the summary body links the resource at that point too.
+         */
+        ResourceMention: {
+            /** Asset Id */
+            asset_id: string;
+            /** At */
+            at: number | null;
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+        };
         /** RestoreRequest */
         RestoreRequest: {
             /** Name */
@@ -8547,10 +9014,60 @@ export interface components {
             /** Path */
             path: string;
         };
+        /** SaveManyMarkdownRequest */
+        SaveManyMarkdownRequest: {
+            /**
+             * Format
+             * @default combined
+             * @enum {string}
+             */
+            format: "combined" | "zip";
+            /**
+             * Obsidian
+             * @default false
+             */
+            obsidian: boolean;
+            /** Parts */
+            parts: ("properties" | "participants" | "summary" | "decisions" | "action_items" | "open_questions" | "agenda" | "resources" | "bookmarks" | "notes" | "other_notes" | "transcript")[];
+            /** Path */
+            path: string;
+            /** Session Ids */
+            session_ids: string[];
+            transcript?: components["schemas"]["TranscriptOptions"];
+        };
+        /** SaveMarkdownRequest */
+        SaveMarkdownRequest: {
+            /**
+             * Obsidian
+             * @default false
+             */
+            obsidian: boolean;
+            /** Parts */
+            parts: ("properties" | "participants" | "summary" | "decisions" | "action_items" | "open_questions" | "agenda" | "resources" | "bookmarks" | "notes" | "other_notes" | "transcript")[];
+            /** Path */
+            path: string;
+            transcript?: components["schemas"]["TranscriptOptions"];
+        };
         /** SavePublicationFileRequest */
         SavePublicationFileRequest: {
             /** Path */
             path: string;
+        };
+        /** SaveSubtitlesRequest */
+        SaveSubtitlesRequest: {
+            /**
+             * Format
+             * @default srt
+             * @enum {string}
+             */
+            format: "srt" | "vtt";
+            /** Path */
+            path: string;
+            /**
+             * Speakers
+             * @default true
+             */
+            speakers: boolean;
         };
         /** SearchHit */
         SearchHit: {
@@ -8577,6 +9094,30 @@ export interface components {
             session_name: string;
             /** Session Snippet */
             session_snippet: string | null;
+        };
+        /**
+         * SectionEntry
+         * @description One entry of a summary section: a list item (`text`), a person and their points
+         *     (`label`, `items`), or a scorecard row (`label` = the criterion, `score`, `text` = a note).
+         */
+        SectionEntry: {
+            /** Items */
+            items: string[];
+            /**
+             * Label
+             * @default
+             */
+            label: string;
+            /**
+             * Score
+             * @default
+             */
+            score: string;
+            /**
+             * Text
+             * @default
+             */
+            text: string;
         };
         /** SegmentHit */
         SegmentHit: {
@@ -8641,6 +9182,11 @@ export interface components {
             message: string;
             /** Ok */
             ok: boolean;
+        };
+        /** SeriesChoice */
+        SeriesChoice: {
+            /** Name */
+            name: string;
         };
         /** Session */
         Session: {
@@ -8707,6 +9253,11 @@ export interface components {
             participants: string[];
             /** Recordings */
             recordings: components["schemas"]["Recording"][];
+            /**
+             * Series
+             * @default
+             */
+            series: string;
             /**
              * Shared From
              * @default
@@ -8930,6 +9481,8 @@ export interface components {
             consent_script?: string | null;
             /** Copilot */
             copilot?: boolean | null;
+            /** Copilot Board */
+            copilot_board?: boolean | null;
             /** Copilot Interval Seconds */
             copilot_interval_seconds?: number | null;
             /** Copilot To Notes */
@@ -9038,6 +9591,8 @@ export interface components {
             matrix_room_id?: string | null;
             /** Max Speakers */
             max_speakers?: number | null;
+            /** Meeting Type Suggest */
+            meeting_type_suggest?: boolean | null;
             /** Meeting Types */
             meeting_types?: components["schemas"]["MeetingType"][] | null;
             /** Mention Keywords */
@@ -9178,6 +9733,8 @@ export interface components {
             unload_models_after_minutes?: number | null;
             /** Use Our Servers */
             use_our_servers?: boolean | null;
+            /** Virtual Mic Default */
+            virtual_mic_default?: boolean | null;
             /** Vllm Url */
             vllm_url?: string | null;
             /** Web Dir */
@@ -9243,6 +9800,8 @@ export interface components {
             consent_script: string;
             /** Copilot */
             copilot: boolean;
+            /** Copilot Board */
+            copilot_board: boolean;
             /** Copilot Interval Seconds */
             copilot_interval_seconds: number;
             /** Copilot To Notes */
@@ -9360,6 +9919,8 @@ export interface components {
             matrix_room_id: string;
             /** Max Speakers */
             max_speakers: number | null;
+            /** Meeting Type Suggest */
+            meeting_type_suggest: boolean;
             /** Meeting Types */
             meeting_types: components["schemas"]["MeetingType"][];
             /** Mention Keywords */
@@ -9506,6 +10067,8 @@ export interface components {
             unload_models_after_minutes: number;
             /** Use Our Servers */
             use_our_servers: boolean;
+            /** Virtual Mic Default */
+            virtual_mic_default: boolean;
             /** Vllm Url */
             vllm_url: string;
             /** Web Dir */
@@ -10004,6 +10567,27 @@ export interface components {
             /** Size */
             size: number;
         };
+        /** SubtitlesExport */
+        SubtitlesExport: {
+            /** Filename */
+            filename: string;
+            /** Text */
+            text: string;
+        };
+        /** SubtitlesRequest */
+        SubtitlesRequest: {
+            /**
+             * Format
+             * @default srt
+             * @enum {string}
+             */
+            format: "srt" | "vtt";
+            /**
+             * Speakers
+             * @default true
+             */
+            speakers: boolean;
+        };
         /** SuggestRequest */
         SuggestRequest: {
             /** After */
@@ -10086,6 +10670,10 @@ export interface components {
             question_at: (number | null)[];
             /** Question Ids */
             question_ids: string[];
+            /** Resource Mentions */
+            resource_mentions: components["schemas"]["ResourceMention"][];
+            /** Sections */
+            sections: components["schemas"]["SummarySection"][];
             /**
              * Source Hash
              * @default
@@ -10121,6 +10709,32 @@ export interface components {
             /** Topics */
             topics?: string[];
         };
+        /**
+         * SummarySection
+         * @description A part of the summary its meeting type asked for (MeetingType.sections), or "Since last
+         *     time" (series memory, id `since_last`). Replaced, not merged, when the summary is made
+         *     again. `id` is the type's section key (named `id`: a shared meeting carries no field with
+         *     "key" in its name, test_shared_meeting.py).
+         */
+        SummarySection: {
+            /** Entries */
+            entries: components["schemas"]["SectionEntry"][];
+            /** Id */
+            id: string;
+            /**
+             * Kind
+             * @default list
+             * @enum {string}
+             */
+            kind: "list" | "per_person" | "scorecard" | "text";
+            /**
+             * Text
+             * @default
+             */
+            text: string;
+            /** Title */
+            title: string;
+        };
         /** SummaryStyle */
         SummaryStyle: {
             /** Description */
@@ -10140,6 +10754,8 @@ export interface components {
              * Format: date-time
              */
             added_at: string;
+            /** Context */
+            context: string | null;
             /**
              * Created At
              * Format: date-time
@@ -11174,6 +11790,23 @@ export interface components {
             /** State */
             state: string;
         };
+        /** TranscriptOptions */
+        TranscriptOptions: {
+            /** End */
+            end?: number | null;
+            /**
+             * Merge
+             * @default false
+             */
+            merge: boolean;
+            /** Start */
+            start?: number | null;
+            /**
+             * Timestamps
+             * @default true
+             */
+            timestamps: boolean;
+        };
         /** TranscriptSegment */
         "TranscriptSegment-Input": {
             /** End */
@@ -11210,6 +11843,60 @@ export interface components {
             speaker: string;
             /** Start */
             start: number;
+        };
+        /**
+         * TypeResource
+         * @description A resource (services/assets.py) a meeting type attaches, with what it is for.
+         */
+        TypeResource: {
+            /** Asset Id */
+            asset_id: string;
+            /**
+             * Context
+             * @default
+             */
+            context: string;
+        };
+        /**
+         * TypeSection
+         * @description An extra part of the summary a meeting type asks for (summarization/prompts.py).
+         */
+        TypeSection: {
+            /**
+             * Key
+             * @default
+             */
+            key: string;
+            /**
+             * Kind
+             * @default list
+             * @enum {string}
+             */
+            kind: "list" | "per_person" | "scorecard" | "text";
+            /**
+             * Prompt
+             * @default
+             */
+            prompt: string;
+            /** Title */
+            title: string;
+        };
+        /** TypeSuggestion */
+        TypeSuggestion: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** Name */
+            name: string;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+            /** Session Id */
+            session_id: string;
         };
         /** UserChange */
         UserChange: {
@@ -11373,6 +12060,20 @@ export interface components {
             /** Reason */
             reason: string;
         };
+        /** VirtualMicRequest */
+        VirtualMicRequest: {
+            /** On */
+            on: boolean;
+        };
+        /** VirtualMicState */
+        VirtualMicState: {
+            /** On */
+            on: boolean;
+            /** Source Description */
+            source_description: string | null;
+            /** Supported */
+            supported: boolean;
+        };
         /** Voice */
         Voice: {
             /** Clips */
@@ -11465,6 +12166,26 @@ export interface components {
             /** Reference Idx */
             reference_idx?: number | null;
         };
+        /**
+         * WatchItem
+         * @description Something the meeting's type asks the copilot to watch for (`MeetingType.watch_for`),
+         *     and whether and when it came up.
+         */
+        WatchItem: {
+            /** Id */
+            id: string;
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+            /** Seen At */
+            seen_at: number | null;
+            /** Text */
+            text: string;
+            /** Thread */
+            thread: string | null;
+        };
         /** WordSegment */
         "WordSegment-Input": {
             /** End */
@@ -11505,6 +12226,11 @@ export interface components {
         mnemosyne__api__routes__assets__AttachRequest: {
             /** Asset Id */
             asset_id: string;
+            /**
+             * Context
+             * @default
+             */
+            context: string;
         };
         /** FollowupRequest */
         mnemosyne__api__routes__models__FollowupRequest: {
@@ -12118,6 +12844,37 @@ export interface operations {
             };
         };
     };
+    keep_recording_api_audio_keep__session_id__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KeepRecordingResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     device_level_api_audio_level__device_id__get: {
         parameters: {
             query?: {
@@ -12354,6 +13111,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StopRecordingResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    virtual_mic_state_api_audio_virtual_mic_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VirtualMicState"];
+                };
+            };
+        };
+    };
+    virtual_mic_set_api_audio_virtual_mic_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VirtualMicRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VirtualMicState"];
                 };
             };
             /** @description Validation Error */
@@ -13368,6 +14178,73 @@ export interface operations {
             };
         };
     };
+    export_many_markdown_api_export_markdown_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ManyMarkdownRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/zip": unknown;
+                    "text/markdown": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_many_markdown_api_export_markdown_save_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveManyMarkdownRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     export_all_to_obsidian_api_export_obsidian_all_post: {
         parameters: {
             query?: never;
@@ -13922,6 +14799,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_presets_api_meeting_types_presets_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MeetingType"][];
                 };
             };
         };
@@ -15252,6 +16149,42 @@ export interface operations {
             };
         };
     };
+    set_context_api_sessions__session_id__assets__asset_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+                asset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ContextUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Asset"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     set_attendees_api_sessions__session_id__attendees_put: {
         parameters: {
             query?: never;
@@ -16017,6 +16950,76 @@ export interface operations {
             };
         };
     };
+    export_markdown_parts_api_sessions__session_id__export_markdown_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MarkdownExportRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MarkdownExport"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_markdown_api_sessions__session_id__export_markdown_save_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveMarkdownRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     export_to_obsidian_api_sessions__session_id__export_obsidian_post: {
         parameters: {
             query?: never;
@@ -16035,6 +17038,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ExportResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_subtitles_api_sessions__session_id__export_subtitles_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubtitlesRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitlesExport"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_subtitles_api_sessions__session_id__export_subtitles_save_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveSubtitlesRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
@@ -16750,6 +17823,41 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["MeetingTypeChoice"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Session"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    use_for_series_api_sessions__session_id__meeting_type_series_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SeriesChoice"];
             };
         };
         responses: {
@@ -17996,6 +19104,68 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Job"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_suggestion_api_sessions__session_id__type_suggestion_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TypeSuggestion"] | null;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    dismiss_suggestion_api_sessions__session_id__type_suggestion_dismiss_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

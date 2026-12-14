@@ -4,11 +4,14 @@ import type {
   Comment,
   CommentCreate,
   ActiveRecording,
+  KeepRecordingResponse,
   TranscriptSegment,
   ExternalNotes,
   Asset,
   LibraryAsset,
   AgendaItem,
+  MeetingType,
+  TypeSuggestion,
   Bookmark,
   LiveEdit,
   LiveFlag,
@@ -106,7 +109,12 @@ import type {
   VoiceEngine,
   ConsentChallenge,
   Narration,
-  NarrationRequest
+  NarrationRequest,
+  MarkdownExport,
+  MarkdownExportRequest,
+  ManyMarkdownRequest,
+  SubtitlesRequest,
+  SubtitlesExport
 } from '$lib/types/index.js';
 
 import { connectionState } from '$lib/stores/connection.svelte.js';
@@ -207,6 +215,11 @@ export async function getRecordingStatus(sessionId: string): Promise<RecordingSt
 /** Save what was recorded and go on as the next part of the meeting (a source failed). */
 export async function restartRecording(sessionId: string): Promise<StartRecordingResponse> {
   return request(`/api/audio/restart/${sessionId}`, { method: 'POST' });
+}
+
+/** Keep recording: the backend no longer stops this recording for silence. */
+export async function keepRecording(sessionId: string): Promise<KeepRecordingResponse> {
+  return request(`/api/audio/keep/${sessionId}`, { method: 'POST' });
 }
 
 /** Recordings in progress: after a restart of the app, the backend may still be recording. */
@@ -318,8 +331,8 @@ export async function listAssets(q = ''): Promise<LibraryAsset[]> {
   return request(`/api/assets?q=${encodeURIComponent(q)}`);
 }
 
-export async function addLink(url: string, title = '', sessionId?: string): Promise<Asset> {
-  return request('/api/assets/link', { method: 'POST', body: JSON.stringify({ url, title, session_id: sessionId ?? null }) });
+export async function addLink(url: string, title = '', sessionId?: string, context = ''): Promise<Asset> {
+  return request('/api/assets/link', { method: 'POST', body: JSON.stringify({ url, title, session_id: sessionId ?? null, context }) });
 }
 
 export async function uploadAsset(file: File, sessionId?: string): Promise<Asset> {
@@ -339,8 +352,13 @@ export async function uploadAsset(file: File, sessionId?: string): Promise<Asset
   return res.json();
 }
 
-export async function attachAsset(sessionId: string, assetId: string): Promise<Asset[]> {
-  return request(`/api/sessions/${sessionId}/assets`, { method: 'POST', body: JSON.stringify({ asset_id: assetId }) });
+export async function attachAsset(sessionId: string, assetId: string, context = ''): Promise<Asset[]> {
+  return request(`/api/sessions/${sessionId}/assets`, { method: 'POST', body: JSON.stringify({ asset_id: assetId, context }) });
+}
+
+/** What a resource is for in this meeting; the summary is told. */
+export async function setAssetContext(sessionId: string, assetId: string, context: string): Promise<Asset[]> {
+  return request(`/api/sessions/${sessionId}/assets/${assetId}`, { method: 'PATCH', body: JSON.stringify({ context }) });
 }
 
 export async function detachAsset(sessionId: string, assetId: string): Promise<Asset[]> {
@@ -354,6 +372,25 @@ export function assetFileUrl(assetId: string): string {
 /** Choose a meeting's type (a name from settings.meeting_types, or "none"). */
 export async function setMeetingType(sessionId: string, name: string): Promise<SessionDetail> {
   return request(`/api/sessions/${sessionId}/meeting-type`, { method: 'PUT', body: JSON.stringify({ name }) });
+}
+
+/** Starter meeting types to copy into Settings (backend services/meeting_type_presets.py). */
+export async function listMeetingTypePresets(): Promise<MeetingType[]> {
+  return request('/api/meeting-types/presets');
+}
+
+/** The type suggested while the meeting was recorded, or null. */
+export async function getTypeSuggestion(sessionId: string): Promise<TypeSuggestion | null> {
+  return request(`/api/sessions/${sessionId}/type-suggestion`);
+}
+
+export async function dismissTypeSuggestion(sessionId: string): Promise<void> {
+  await request(`/api/sessions/${sessionId}/type-suggestion/dismiss`, { method: 'POST' });
+}
+
+/** Every meeting of this meeting's calendar series gets the type (this one included). */
+export async function useTypeForSeries(sessionId: string, name: string): Promise<SessionDetail> {
+  return request(`/api/sessions/${sessionId}/meeting-type/series`, { method: 'POST', body: JSON.stringify({ name }) });
 }
 
 /** A meeting's agenda, in order (the copilot marks points covered as they come up). */
@@ -467,6 +504,65 @@ export async function listSummaryStyles(): Promise<SummaryStyle[]> {
 
 export async function getExportMarkdown(sessionId: string): Promise<{ markdown: string }> {
   return request(`/api/sessions/${sessionId}/export/markdown`);
+}
+
+/** The meeting as one markdown file with only the chosen parts (Export tab, "Download as markdown"). */
+export async function exportMarkdownParts(
+  sessionId: string,
+  body: MarkdownExportRequest
+): Promise<MarkdownExport> {
+  return request(`/api/sessions/${sessionId}/export/markdown`, {
+    method: 'POST',
+    body: JSON.stringify(body)
+  });
+}
+
+/** Write that file to a path the desktop's save dialog chose (this computer only). */
+export async function saveMarkdownParts(
+  sessionId: string,
+  body: MarkdownExportRequest & { path: string }
+): Promise<{ path: string }> {
+  return request(`/api/sessions/${sessionId}/export/markdown/save`, {
+    method: 'POST',
+    body: JSON.stringify(body)
+  });
+}
+
+/** The transcript as SRT or WebVTT subtitles. */
+export async function exportSubtitles(sessionId: string, body: SubtitlesRequest): Promise<SubtitlesExport> {
+  return request(`/api/sessions/${sessionId}/export/subtitles`, { method: 'POST', body: JSON.stringify(body) });
+}
+
+export async function saveSubtitles(
+  sessionId: string,
+  body: SubtitlesRequest & { path: string }
+): Promise<{ path: string }> {
+  return request(`/api/sessions/${sessionId}/export/subtitles/save`, { method: 'POST', body: JSON.stringify(body) });
+}
+
+/** Several meetings as one markdown file or a zip: the file itself and its name. */
+export async function exportManyMarkdown(body: ManyMarkdownRequest): Promise<{ blob: Blob; filename: string }> {
+  const res = await fetch(`${base()}/api/export/markdown`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+    headers: { 'Content-Type': 'application/json', ...connectionState.headers() }
+  });
+  if (!res.ok) {
+    let detail = await res.text();
+    try {
+      detail = JSON.parse(detail).detail ?? detail;
+    } catch {
+      /* plain text */
+    }
+    throw new Error(`${res.status}: ${detail}`);
+  }
+  const name = res.headers.get('x-filename');
+  const fallback = body.format === 'zip' ? 'meetings.zip' : 'meetings.md';
+  return { blob: await res.blob(), filename: name ? decodeURIComponent(name) : fallback };
+}
+
+export async function saveManyMarkdown(body: ManyMarkdownRequest & { path: string }): Promise<{ path: string }> {
+  return request('/api/export/markdown/save', { method: 'POST', body: JSON.stringify(body) });
 }
 
 // Export
@@ -767,7 +863,7 @@ export async function getEchoCancel(): Promise<EchoCancelStatus> {
 export async function setEchoCancel(
   enabled: boolean,
   mic?: string,
-  noise?: { noise_suppression?: boolean; noise_suppression_db?: number; noise_suppression_record?: boolean },
+  noise?: { noise_suppression?: boolean; noise_suppression_db?: number; noise_suppression_record?: boolean; make_default?: boolean },
 ): Promise<EchoCancelStatus> {
   if (connectionState.devicesAreLocal) return setLocalEchoCancel(enabled, mic, noise);
   return request('/api/audio/echo-cancel', {

@@ -53,6 +53,8 @@ class ObsidianExporter:
         continued: Mapping[str, str] | None = None,
         meeting_note: Callable[[str], tuple[str, str] | None] | None = None,
         image_file: Callable[[str, str], str | None] | None = None,
+        parts: Collection[str] | None = None,
+        block_ids: bool = True,
     ):
         self.vault_path = Path(vault_path)
         self.subfolder = subfolder
@@ -76,8 +78,18 @@ class ObsidianExporter:
         # (sha, ext) -> the file name in attachments/ of an image of the notes that the export
         # wrote there (api/routes/export.py `_images`); None: images are `[image: caption]`.
         self.image_file = image_file
+        # asset id -> its copy's name in attachments/ (api/routes/export.py `_resources`): the
+        # summary's links to files point there (services/assets.py `vault_body`).
+        self.resource_files: dict[str, str] = {}
+        # Which parts of the note to write (templates.PARTS; None: all) and whether items carry
+        # Obsidian block ids: a markdown download chooses both (api/routes/export.py).
+        self.parts = parts
+        self.block_ids = block_ids
+        self.transcript_style = None  # templates.TranscriptStyle; None: every line, timed
 
     def render(self, session: Session, resources: list[str] | None = None) -> str:
+        from ..services.assets import vault_body
+
         transcript = session.transcript
         if self.redact:
             from ..summarization.privacy import redact_transcript
@@ -97,7 +109,7 @@ class ObsidianExporter:
             date=session.created_at,
             participants=session.participants,
             transcript_segments=[seg.model_dump() for seg in transcript],
-            summary=session.summary,
+            summary=vault_body(session.summary or "", self.resource_files),
             # Without the backend's sections (the summary is rendered from summary_data);
             # a session not read by repo.get has none worked out: its notes as they are.
             notes=session.notes if session.own_notes is None else session.own_notes,
@@ -118,6 +130,9 @@ class ObsidianExporter:
             meeting_note=self.meeting_note,
             notes_items=session.notes_items,
             image_file=self.image_file,
+            parts=self.parts,
+            block_ids=self.block_ids,
+            transcript_style=self.transcript_style,
         )
         if self.redact:  # the summary, notes, action items and the rest
             from ..summarization.privacy import redact_identifiers

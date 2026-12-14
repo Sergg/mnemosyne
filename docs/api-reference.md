@@ -654,6 +654,36 @@ when the next recording starts. When the noise suppressor does not start, or its
 aborts after falling a second behind), the canceller keeps running, a plain copy of its audio is the
 visible source, and `reason` says why.
 
+The response also names the virtual source other apps pick (`source_name`, `source_description`:
+"Mnemosyne: mic (echo cancelled)" or "(clean)"; null when not running) and the real microphone the
+canceller hears (`listening_to`, `listening_to_description`: the chosen mic, else the default
+source). Settings > Recording > Virtual microphone (components/VirtualMicCard.svelte) is the UI.
+
+"Make it the default microphone" (`default_mic`, setting `virtual_mic_default`, off by default):
+
+```json
+"default_mic": { "supported": true, "enabled": true, "active": true,
+  "previous": "alsa_input.usb-RODE…", "previous_description": "RODE NT-USB", "reason": null,
+  "pending": false }
+```
+
+`POST` takes `make_default` (bool, optional, persisted). While the virtual source runs it is then
+PipeWire's default source (`wpctl set-default`); the default from before (`previous`, never our own
+source) is set back when it stops or the backend exits. A crash leaves WirePlumber's remembered
+default on our source, which it skips while the source is gone. Without a chosen `mic` the
+canceller's capture side is pinned to the default from before (it would otherwise follow the new
+default and hear itself), so turning this on with no mic chosen restarts the module; with the
+capture already pinned only the default changes, even while recording. `reason` says why it could
+not be made the default (no `wpctl`, no real default source to pin to). `supported` is false on a
+Mac, where there is no virtual source.
+
+### `GET /api/audio/virtual-mic` · `POST /api/audio/virtual-mic`
+
+The virtual microphone on or off for the desktop shell (tray item "Virtual mic", `mnemosyne --mic
+on|off|toggle`): `{supported, on, source_description}`; `POST {"on": bool}` is `POST
+/api/audio/echo-cancel` with only `enabled` (saved choices kept). In auth.py `LOCAL_PATHS`: open to
+tokenless requests from this machine. `400` on a Mac.
+
 ### `GET /api/encryption` · `POST /api/encryption/enable|disable|unlock`
 
 Encryption at rest (opt-in). `GET` → `{enabled, locked}`. `POST …/enable` (no body; `409` while
@@ -678,9 +708,26 @@ out; empty while `auto_record` is `off`. Changes are published as `meeting_app` 
 
 ### `GET /api/audio/active`
 Recordings in progress, so a UI that (re)connects shows them: `[{session_id, started_at (unix
-time), device_ids, part, live, live_segments: [{source, segment}], problems, clock}]`. `live_segments` is the live
+time), device_ids, part, live, live_segments: [{source, segment}], problems, clock, silence_stop_at}]`. `live_segments` is the live
 transcript so far. `problems` names sources no longer being captured (see below). `clock` is the recording's
-`{part, offset, started_at}` as in `start`.
+`{part, offset, started_at}` as in `start`. `silence_stop_at` (unix time or null): the recording is about to stop
+for silence (below).
+
+### Stopping on silence: `silence_warning` / `silence_cleared` events · `POST /api/audio/keep/{session_id}`
+Every recording (started by hand or automatically) is watched for speech on any of its sources, one second at a
+time with Silero VAD (`audio/silence_watch.py`; level does not count: background noise or voiceless music keeps
+nothing going). After `auto_stop_silence_minutes` (default 10, 0 = never) without speech the backend publishes
+`{type: "silence_warning", session_id, minutes, stop_at}` and logs `silence_warning` in the meeting's history; two
+minutes of recording later it stops the recording (`recording_stopped` with `reason: "silence"` and
+`kept_seconds`) and saves each source only up to one minute after the last speech, before anything is encoded or
+sealed. Speech before then publishes `{type: "silence_cleared", session_id, kept: false}`. `keep` (write access to
+the meeting) turns the silence stop off for the rest of this recording, logs `silence_kept` and publishes
+`silence_cleared` with `kept: true`; `{session_id, kept: true}`, 404 when the meeting is not recording. Without
+Silero nothing is ever stopped for silence.
+
+Every stop (Stop, the tray, or the backend by itself) publishes `{type: "recording_stopped", session_id, reason,
+job_id, will_transcribe}`; a window showing that recording stops showing it (`reason`: stop, silence, browser_gone,
+app_gone, capture_restart).
 
 ### Capture health: `capture_health` events · `POST /api/audio/restart/{session_id}`
 While recording, each source is watched (`audio/health.py`): `stopped` when its recorder exits,
@@ -776,6 +823,19 @@ on the recording computer, never for a meeting shared with you). `CopilotNotes.a
 added, over all the meeting's recordings: `[{kind, text, owner, n}]` (`n` is the line's ref `cp:<n>`); an item
 the same as one of these is never added again, so a reworded or deleted line stays gone. History:
 `copilot_notes_added` (`count`).
+The copilot board (`copilot_board`, default on; not with provider `local`): the notes also carry `board`
+`{now, threads: [{id, title, started_at, status: active|done, agenda: [n], points, decisions, actions,
+questions}], parked, watch, next_id}`, items `{id, text, at, owner?, answer?, answered_at?, section}`
+(services/copilot_board.py). The model answers with operations on the board's ids (topic, now, point, decision,
+action, question, answer, park, done, edit, agenda, seen); at most two new topics an update; the meeting
+type's `board_sections` are the sections a point may name (`section`, others dropped) and its `watch_for` fills
+`watch` `[{id, text, seen_at, note, thread}]`, which `seen` marks the first time a subject comes up (in the
+notes under `### Watch for` once seen; the summary hint names those that never came up); the flat fields above are the board's
+projection (one summary bullet per topic, open questions = the unanswered ones). Two unreadable replies in a
+row fall back to the flat notes for the rest of the recording, and a recording whose notes are flat stays
+flat. In the notes each topic is a `### <title>` line with its items after it (`added` entries carry
+`thread`; kinds `topic` and `answer`, an `Answered: ` bullet), a later item of a topic goes after that topic's
+last line, and parked subjects go under `### Parked`. Demo mode: `POST /api/demo/copilot/{id}?board=1`.
 POST `{"question": "..."}` queues a `copilot_ask` job answering from the transcript so far (the most
 recent ~14k characters and the notes), result `{question, answer, asked_at}`. Local-only meetings get
 no copilot when the default model is a cloud one.
@@ -1000,6 +1060,38 @@ and adds its instructions, chooses the Obsidian folder, makes the meeting local-
 `auto_record` makes the UI record such a calendar meeting when it starts.
 `GET /api/settings` lists every type a meeting can have in `meeting_type_names`.
 
+### Meeting type playbooks
+Design: docs/plans/2026-12-07-meeting-type-playbooks.md. A type also has (all optional):
+`match_people` (comma-separated names, emails, `@domain`s of attendees), `match_series` (calendar
+series ids), `match_organizations` (comma-separated organization names), `agenda_template` (one
+point per line), `carry_open_items` (default true), `resources` (`[{asset_id, context}]`),
+`sections` (`[{key, title, kind: list|per_person|scorecard|text, prompt}]`), `followup_style`,
+`series_memory` (default true), `watch_for` and `board_sections` (for the live copilot board, see
+the copilot section), `preset`. Recognition order: series, people, organization, title words.
+`Session.series` is the calendar series the meeting was recorded during (the event uid without
+`@<start>`, set at recording start; not synced). When a meeting gets a type (recognized or
+chosen) and has no agenda, the template's points and the previous series meeting's open action
+items (`Open: <text> (<owner>)`, 12 points at most) become its agenda, and the type's resources are
+attached. The summary asks for the sections as the JSON key `sections` and stores them in
+`summary_data.sections` (`[{key, title, kind, text, entries: [{label, text, score, items}]}]`, in the
+type's order; replaced, not merged, by a new summary). With `series_memory` and an earlier summarized
+meeting of the series, the summary gets its decisions, open items and questions, and a text section
+`since_last` ("Since last time"). `followup_style` is added to the follow-up draft's prompt.
+
+`GET /api/meeting-types/presets` → `[MeetingType]`: 1:1, Standup, Customer call, Interview, Retro,
+Planning, Lecture, to copy into `meeting_types`.
+
+`POST /api/sessions/{id}/meeting-type/series {name}` → session: the meeting's series joins that
+type's `match_series` (and leaves any other type's), and the meeting gets the type (owner/admin; 409
+when the meeting has no series, 400 for an unknown type).
+
+`GET /api/sessions/{id}/type-suggestion` → `{session_id, name, reason, at}` or null;
+`POST .../type-suggestion/dismiss`. While a meeting without a type is recorded with live
+transcription (`meeting_type_suggest`, default on), a `type_suggest` job asks the default model
+once, without thinking, after 3 minutes and 400 characters of live transcript, which type it is.
+A hit is published as `{type: "meeting_type_suggestion", session_id, name, reason, at}`; nothing
+is set until the user chooses. Not for a local-only meeting when the default model is a cloud one.
+
 ### Glossary from corrections: `POST /api/glossary/suggest` · `POST /api/glossary/corrections`
 `suggest {before, after}` → `[{heard, correct}]`: short phrases a transcript edit replaced with one
 that has a capital letter. `corrections {heard, correct, session_id?}` adds `heard -> correct` to
@@ -1016,6 +1108,17 @@ calendar invite are attached at recording start (not the call's join link). The 
 titles and text excerpts; the note links them and copies files to `attachments/`. Files are under
 `<data_dir>/assets`, encrypted with encryption at rest, and in backups. Changes publish
 `{type: "assets", session_id}`.
+
+Context per meeting: `context` on a session's asset says what the resource is for in that meeting
+(`""` in the library; up to 2000 characters). Set it with `context` on `POST /api/assets/link`,
+`POST /api/assets/file` (form field) and `POST /api/sessions/{id}/assets`, or
+`PATCH /api/sessions/{id}/assets/{asset_id} {context}` → the session's assets. It travels with
+library sync (`SyncAsset.context`; `null` from an older peer keeps ours). The summary prompt lists
+resources as `[R1]`, `[R2]`… with their context; the model cites them in the body, which is saved
+with markdown links (a link's own address, a file as `#resource-<id>`, which the app opens), and
+says where each came up: `summary_data.resource_mentions` `[{asset_id, at, note}]`. The Obsidian
+note links files to their copy in `attachments/` (and reads them back as the app's links);
+publications keep only the titles.
 
 ### Other assistants' notes: `POST /api/sessions/{session_id}/external-notes` (+ `/file`, `DELETE …/{id}`)
 `{text, source?}` or a file → `{id, source, text, filename, added_at}`; `source` is recognized when
@@ -1737,6 +1840,44 @@ the text is also saved as `summary_data.followup`. 400 when the session has no s
 ### `GET /api/sessions/{session_id}/export/markdown`
 
 `{ "markdown": "..." }` — the note exactly as export would write it (preview, clipboard).
+
+### `POST /api/sessions/{session_id}/export/markdown`
+
+Body `{"parts": [...], "obsidian": false, "transcript": {"timestamps": true, "merge": false,
+"start": null, "end": null}}`. The meeting as one markdown file with only the chosen
+parts, always in the note's order: `properties` (YAML frontmatter), `participants`, `summary` (with
+chapters, client facts and the meeting type's sections), `decisions`, `action_items` (the summary's
+and the ones typed in the notes), `open_questions`, `agenda`, `resources` (links, files by title),
+`bookmarks`, `notes`, `other_notes`, `transcript`; the `# title` is always there. Plain markdown
+unless `obsidian`: then people and meetings are `[[links]]` and items keep their `^m-<id>` block
+ids. Live notes are folded first; `redact_exports` applies. Answers `{markdown, filename}`
+(`YYYY-MM-DD-<name>.md`); 422 for an unknown part. `transcript` shapes that part: without
+`timestamps` no `[mm:ss]`, `merge` joins one speaker's consecutive lines into one paragraph, and
+`start`/`end` (seconds on the joined timeline, e.g. a chapter's) keep only the lines that reach
+past `start` and begin before `end` (422 when `end <= start`). The Export tab's "Download as markdown".
+
+### `POST /api/sessions/{session_id}/export/markdown/save`
+
+The same body plus `path`: writes that file there (the desktop app's save dialog). Only from this
+computer (403 otherwise, as a clip's save); 400 when the folder does not exist.
+
+### `POST /api/sessions/{session_id}/export/subtitles`
+
+Body `{"format": "srt" | "vtt", "speakers": true}`. The transcript as subtitles, one cue per line on
+the meeting's joined timeline (all parts), `Speaker: text` unless `speakers` is false; a line
+without length lasts one second. `redact_exports` applies. Answers `{text, filename}`; 409 without
+a transcript. `…/subtitles/save` with `path` writes it (this computer only, as above).
+
+### `POST /api/export/markdown`
+
+Body `{"session_ids": [...], "parts": [...], "obsidian": false, "transcript": {"timestamps": true,
+"merge": false}, "format": "combined" | "zip"}`. Several meetings, oldest first, as the file
+itself (`X-Filename` and `content-disposition` name it, `meetings-<first day>[-to-<last day>]`):
+`combined` is one markdown file, each meeting under its `# title` with its date and no
+frontmatter, separated by `---`; `zip` holds one file per meeting as the single download writes
+it (`(2)` after a repeated name). A transcript range is ignored. Meetings the caller cannot read
+and meetings shared with them are left out; 404 when none is left. `/api/export/markdown/save`
+with `path` writes it (this computer only). The "Export meetings" dialog (Export tab, Ctrl+K).
 
 ### `POST /api/sessions/{session_id}/export/obsidian`
 

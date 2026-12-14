@@ -69,7 +69,7 @@ _GUEST_ROOM_ADDED = (
 PUSHED_SEQ_PREFIX = "share_pushed_seq:"
 REFUSED_NOTES_PREFIX = "share_notes_refused:"  # ... and why the owner refused them
 
-LOCAL_FIELDS = frozenset({"status", "audio_file"})
+LOCAL_FIELDS = frozenset({"status", "audio_file", "series"})  # series: not synced yet
 
 # The search index follows its tables by rowid: an index row has the rowid of the row it
 # indexes, so removing one is a lookup. (Matching on session_id and idx, UNINDEXED columns,
@@ -402,6 +402,7 @@ CREATE TABLE IF NOT EXISTS session_assets (
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
     added_at TEXT NOT NULL,
+    context TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (session_id, asset_id)
 );
 -- Records (services/records.py). Earlier transcripts and summaries, kept when replaced.
@@ -759,6 +760,7 @@ def _asset(r) -> Asset:
         created_at=_dt(r["created_at"]),
         source=r["source"],
         has_text=r["text"] is not None,
+        context=(r["context"] or "") if "context" in r.keys() else "",
     )
 
 
@@ -844,6 +846,11 @@ class SessionRepository(VoiceRows):
         if "copilot_notes" not in cols:
             self._conn.execute("ALTER TABLE sessions ADD COLUMN copilot_notes TEXT")
         # Guest notes without a host (phase 10): how a room reaches guests, and its mirror.
+        sa_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(session_assets)")}
+        if "context" not in sa_cols:
+            self._conn.execute(
+                "ALTER TABLE session_assets ADD COLUMN context TEXT NOT NULL DEFAULT ''"
+            )
         room_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(guest_rooms)")}
         for name, decl in _GUEST_ROOM_ADDED:
             if name not in room_cols:
@@ -895,6 +902,9 @@ class SessionRepository(VoiceRows):
             self._conn.execute(
                 "ALTER TABLE sessions ADD COLUMN legal_hold TEXT NOT NULL DEFAULT ''"
             )
+        # The calendar series a meeting was recorded during (Session.series; meeting types).
+        if "series" not in cols:
+            self._conn.execute("ALTER TABLE sessions ADD COLUMN series TEXT NOT NULL DEFAULT ''")
         # Library sync. origin: the machine that recorded the meeting ('' = this one);
         # sync_vv: version vector {device id: revision}; sync_seq: position in this machine's
         # change log (meta 'sync_seq' is the counter). Meetings that exist when the columns
@@ -1388,7 +1398,8 @@ class SessionRepository(VoiceRows):
                 (session_id,),
             ).fetchall()
             asset_rows = self._conn.execute(
-                "SELECT a.* FROM assets a JOIN session_assets sa ON sa.asset_id = a.id"
+                "SELECT a.*, sa.context AS context FROM assets a"
+                " JOIN session_assets sa ON sa.asset_id = a.id"
                 " WHERE sa.session_id=? ORDER BY sa.added_at",
                 (session_id,),
             ).fetchall()
@@ -1421,6 +1432,7 @@ class SessionRepository(VoiceRows):
             speakers_reviewed=bool(row["speakers_reviewed"]),
             agenda=[AgendaItem.model_validate(a) for a in json.loads(row["agenda"] or "[]")],
             meeting_type=row["meeting_type"],
+            series=row["series"],
             owner_id=row["owner_id"],
             legal_hold=row["legal_hold"],
             origin=row["origin"],
@@ -1563,6 +1575,7 @@ class SessionRepository(VoiceRows):
             "speakers_reviewed",
             "agenda",
             "meeting_type",
+            "series",
         }
         bad = set(fields) - allowed
         if bad:
@@ -1750,22 +1763,48 @@ class SessionRepository(VoiceRows):
             return []
         with self._lock:
             rows = self._conn.execute(
-                "SELECT a.* FROM assets a JOIN session_assets sa ON sa.asset_id = a.id"
+                "SELECT a.*, sa.context AS context FROM assets a"
+                " JOIN session_assets sa ON sa.asset_id = a.id"
                 " WHERE sa.session_id=? AND a.text IS NOT NULL ORDER BY sa.added_at",
                 (session_id,),
             ).fetchall()
         return [(_asset(r), r["text"]) for r in rows]
 
-    def attach_asset(self, session_id: str, asset_id: str) -> None:
+    def attach_asset(self, session_id: str, asset_id: str, context: str = "") -> None:
+        """Attach; `context` (when given) is set on an attachment that already exists too."""
         self._check_write(session_id)
         with self._lock, self._conn:
             cur = self._conn.execute(
-                "INSERT OR IGNORE INTO session_assets (session_id, asset_id, added_at)"
-                " VALUES (?,?,?)",
-                (session_id, asset_id, datetime.now().isoformat()),
+                "INSERT OR IGNORE INTO session_assets (session_id, asset_id, added_at, context)"
+                " VALUES (?,?,?,?)",
+                (session_id, asset_id, datetime.now().isoformat(), context),
             )
+            if not cur.rowcount and context:
+                cur = self._conn.execute(
+                    "UPDATE session_assets SET context=? WHERE session_id=? AND asset_id=?"
+                    " AND context != ?",
+                    (context, session_id, asset_id, context),
+                )
             if cur.rowcount:
                 self._touch(session_id)
+
+    def set_asset_context(self, session_id: str, asset_id: str, context: str) -> bool:
+        """What a resource is for in this meeting. False when it is not attached."""
+        self._check_write(session_id)
+        with self._lock, self._conn:
+            row = self._conn.execute(
+                "SELECT context FROM session_assets WHERE session_id=? AND asset_id=?",
+                (session_id, asset_id),
+            ).fetchone()
+            if row is None:
+                return False
+            if row["context"] != context:
+                self._conn.execute(
+                    "UPDATE session_assets SET context=? WHERE session_id=? AND asset_id=?",
+                    (context, session_id, asset_id),
+                )
+                self._touch(session_id)
+        return True
 
     def detach_asset(self, session_id: str, asset_id: str) -> bool:
         self._check_write(session_id)
@@ -4434,6 +4473,17 @@ class SessionRepository(VoiceRows):
             for r in rows
         ]
 
+    def meeting_kinds(self) -> dict[str, tuple[str, str]]:
+        """id -> (series, meeting_type) of every session the caller may see (meeting types)."""
+        visible = self.visible_ids()
+        with self._lock:
+            rows = self._conn.execute("SELECT id, series, meeting_type FROM sessions").fetchall()
+        return {
+            r["id"]: (r["series"], r["meeting_type"])
+            for r in rows
+            if visible is None or r["id"] in visible
+        }
+
     def meeting_meta(self):
         """Name, date, attendees, summary and notes items of every session, without transcripts."""
         from ..services.brief import MeetingMeta
@@ -5276,7 +5326,7 @@ class SessionRepository(VoiceRows):
                     "SELECT * FROM session_voices WHERE session_id=? ORDER BY space, label"
                 ),
                 "assets": rows(
-                    "SELECT a.*, sa.added_at AS linked_at FROM assets a"
+                    "SELECT a.*, sa.added_at AS linked_at, sa.context AS context FROM assets a"
                     " JOIN session_assets sa ON sa.asset_id = a.id WHERE sa.session_id=?"
                     " ORDER BY sa.added_at, a.id"
                 ),
@@ -5522,7 +5572,14 @@ class SessionRepository(VoiceRows):
 
     def _link_synced_assets(self, session_id: str, s: SyncSession) -> None:
         """The meeting's asset links become the incoming ones. A link asset is found by its
-        URL first (as `find_link`), then by id; one we lack is added with no file path."""
+        URL first (as `find_link`), then by id; one we lack is added with no file path. An older
+        peer sends no `context` (None): the context we had for that resource stays."""
+        had = {
+            r["asset_id"]: r["context"]
+            for r in self._conn.execute(
+                "SELECT asset_id, context FROM session_assets WHERE session_id=?", (session_id,)
+            )
+        }
         self._conn.execute("DELETE FROM session_assets WHERE session_id=?", (session_id,))
         for a in s.assets:
             row = None
@@ -5560,10 +5617,11 @@ class SessionRepository(VoiceRows):
                 asset_id = a.id
             else:
                 asset_id = row["id"]
+            context = a.context if a.context is not None else had.get(asset_id, "")
             self._conn.execute(
-                "INSERT OR IGNORE INTO session_assets (session_id, asset_id, added_at)"
-                " VALUES (?,?,?)",
-                (session_id, asset_id, a.added_at.isoformat()),
+                "INSERT OR IGNORE INTO session_assets (session_id, asset_id, added_at, context)"
+                " VALUES (?,?,?,?)",
+                (session_id, asset_id, a.added_at.isoformat(), context),
             )
 
     def _advance_seq(self, session_id: str) -> None:

@@ -27,6 +27,7 @@ from ...audio.capture import (
 from ...audio.health import CaptureHealth
 from ...audio.levels import Level, SelfTestResult, sample_level, self_test
 from ...audio.mixer import mix_audio_files
+from ...audio.silence_watch import SilenceWatch, wall_clock_stop
 from ...audio.streams import CaptureApp
 from ...models.base import ApiModel
 from ...models.session import (
@@ -124,6 +125,7 @@ async def _stream_levels(ctx: AppContext, session_id: str, recording, interval: 
     health = CaptureHealth({d: recording.labels.get(d, str(d)) for d in ids})
     browser = is_browser(recording)
     watch_zeros = await _watch_exact_zeros(recording)
+    silence = recording.silence = SilenceWatch(ctx.settings.auto_stop_silence_minutes)
     last_audio = time.monotonic()
     try:
         while True:
@@ -135,6 +137,7 @@ async def _stream_levels(ctx: AppContext, session_id: str, recording, interval: 
                     levels[str(proc.device_id)] = level_of(pcm).model_dump()
                     if pcm.size:
                         last_audio = time.monotonic()
+                    silence.feed(proc.device_id, pcm, tails[proc.device_id].sample_rate)
                 except Exception:
                     pcm = None
                 exited = recording.is_recording and proc.process.returncode is not None
@@ -150,6 +153,8 @@ async def _stream_levels(ctx: AppContext, session_id: str, recording, interval: 
                         _report_health(ctx, session_id, recording, health, change)
             if levels:
                 ctx.bus.publish({"type": "levels", "session_id": session_id, "levels": levels})
+            if await _judge_silence(ctx, session_id, recording):
+                return
             if browser and time.monotonic() - last_audio > BROWSER_GONE_SECONDS:
                 # The browser was closed without Stop (or lost its network for good): save
                 # what it sent instead of recording nothing forever.
@@ -159,6 +164,48 @@ async def _stream_levels(ctx: AppContext, session_id: str, recording, interval: 
                 return
     except asyncio.CancelledError:
         pass
+
+
+async def _judge_silence(ctx: AppContext, session_id: str, recording) -> bool:
+    """Warn, clear the warning, or stop the recording for silence (audio/silence_watch.py).
+    True when it is being stopped."""
+    try:
+        verdict = await recording.silence.check()
+    except Exception:
+        logger.exception("Session %s: speech detection failed; not stopping on silence", session_id)
+        recording.silence.unavailable = True
+        verdict = None
+    if verdict is None:
+        return False
+    minutes = round(verdict.silent_seconds / 60)
+    if verdict.action == "warn":
+        recording.silence_stop_at = wall_clock_stop(verdict)
+        logger.info("Session %s: no speech for %d minutes; stopping soon", session_id, minutes)
+        history.log(ctx, session_id, "silence_warning", recording.part, minutes=minutes)
+        ctx.bus.publish(
+            {
+                "type": "silence_warning",
+                "session_id": session_id,
+                "minutes": minutes,
+                "stop_at": recording.silence_stop_at,
+            }
+        )
+        return False
+    if verdict.action == "clear":
+        recording.silence_stop_at = None
+        ctx.bus.publish({"type": "silence_cleared", "session_id": session_id, "kept": False})
+        return False
+    if ctx.active_recordings.get(session_id) is not recording or not recording.is_recording:
+        return True
+    recording.keep_seconds = recording.silence.keep_seconds()
+    logger.warning(
+        "Session %s: no speech for %d minutes; stopping, keeping the first %.0f s",
+        session_id,
+        minutes,
+        recording.keep_seconds,
+    )
+    asyncio.create_task(stop_active(ctx, session_id, reason="silence"))
+    return True
 
 
 async def _watch_exact_zeros(recording) -> set[int]:
@@ -216,8 +263,9 @@ async def _apply_calendar(ctx: AppContext, session: Session) -> Session:
         return session
     from ...models.session import AgendaItem
     from ...services.calendar_service import agenda_from_description
+    from ...services.meeting_types import series_of
 
-    fields: dict = {"attendees": event.attendees}
+    fields: dict = {"attendees": event.attendees, "series": series_of(event.uid)}
     if not session.agenda and (points := agenda_from_description(event.description)):
         fields["agenda"] = [AgendaItem(text=p) for p in points]
     ctx.repo.update_fields(session.id, **fields)
@@ -439,6 +487,11 @@ async def begin_recording(
                     session.id, copilot_notes=kept if kept and kept.added else None
                 )
             ctx.jobs.submit("copilot", copilot_runner(ctx, session.id), session.id)
+        from ...services.type_suggest import suggest_runner, wanted
+
+        if not keep_notes and wanted(ctx, session.id):  # "This looks like a 1:1"
+            ctx.type_suggestions.pop(session.id, None)
+            ctx.jobs.submit("type_suggest", suggest_runner(ctx, session.id), session.id)
 
     return StartRecordingResponse(
         session_id=session.id,
@@ -477,7 +530,8 @@ async def stop_active(
 ):
     """Stop an active recording now and queue its `finish` job. Returns (job, will_transcribe).
     Also used when the app went away and nobody came back for the recording (api/app_watch.py).
-    `reason` goes into the meeting's history: stop, capture_restart, app_gone."""
+    `reason` goes into the meeting's history: stop, capture_restart, app_gone, browser_gone,
+    silence (then `recording.keep_seconds` cuts the silent tail when it is encoded)."""
     # Taken before the first await: a second stop (tray and window at once) finds nothing.
     recording = ctx.active_recordings.pop(session_id)
     await stop_capture(recording)
@@ -488,6 +542,7 @@ async def stop_active(
         recording.part,
         reason=reason,
         seconds=round(time.time() - recording.started_at, 1),
+        **({"kept_seconds": round(recording.keep_seconds, 1)} if recording.keep_seconds else {}),
     )
     guest_notes.recording_stopped(ctx, session_id)  # a live guest room ends some hours later
     task = ctx.level_tasks.pop(session_id, None)
@@ -498,6 +553,17 @@ async def stop_active(
     want_transcribe = ctx.settings.auto_transcribe if transcribe is None else transcribe
     job = ctx.jobs.submit(
         "finish", _finish_recording(ctx, session_id, recording, want_transcribe), session_id
+    )
+    # A window showing this recording that did not stop it itself (silence, a browser gone,
+    # another window or the tray) stops showing it.
+    ctx.bus.publish(
+        {
+            "type": "recording_stopped",
+            "session_id": session_id,
+            "reason": reason,
+            "job_id": job.id,
+            "will_transcribe": want_transcribe,
+        }
     )
     return job, want_transcribe
 
@@ -603,7 +669,9 @@ async def restart(session_id: str, ctx: AppContext = Depends(get_ctx)):
         logger.warning("Session %s: saving before the restart failed: %s", session_id, saved.error)
     if ctx.settings.echo_cancel and not ctx.echo.active:  # it may be what went away
         try:
-            await ctx.echo.start(_wanted_mic(ctx), ctx.echo_denoise())
+            await ctx.echo.start(
+                _wanted_mic(ctx), ctx.echo_denoise(), make_default=ctx.settings.virtual_mic_default
+            )
         except Exception as e:
             logger.warning("Echo canceller not restarted: %s", e)
     try:
@@ -644,6 +712,9 @@ class ActiveRecording(ApiModel):
     live_segments: list[LiveSegment] = []  # the live transcript so far
     problems: dict[str, str] = {}  # device id -> "stopped" | "stalled" | "silent" (audio/health.py)
     clock: PartClock | None = None
+    # No speech for a while: the recording stops at this unix time unless someone speaks or it
+    # is kept (POST /api/audio/keep/{id}). None while not warned.
+    silence_stop_at: float | None = None
 
 
 def _sees(ctx: AppContext, session_id: str) -> bool:
@@ -677,9 +748,31 @@ async def active(ctx: AppContext = Depends(get_ctx)):
                 live_segments=segments,
                 problems={str(d): state for d, state in recording.problems.items()},
                 clock=recording_clock(ctx, session_id),
+                silence_stop_at=recording.silence_stop_at,
             )
         )
     return out
+
+
+class KeepRecordingResponse(ApiModel):
+    session_id: str
+    kept: bool
+
+
+@router.post("/keep/{session_id}", response_model=KeepRecordingResponse)
+async def keep_recording(session_id: str, ctx: AppContext = Depends(get_ctx)):
+    """Keep recording: no stop for silence for the rest of this recording."""
+    recording = ctx.active_recordings.get(session_id)
+    if recording is None or not recording.is_recording or not _sees(ctx, session_id):
+        raise HTTPException(status_code=404, detail="No active recording for this session")
+    ctx.repo._check_write(session_id)
+    if recording.silence is not None:
+        recording.silence.keep()
+    was_warned = recording.silence_stop_at is not None
+    recording.silence_stop_at = None
+    history.log(ctx, session_id, "silence_kept", recording.part, warned=was_warned)
+    ctx.bus.publish({"type": "silence_cleared", "session_id": session_id, "kept": True})
+    return KeepRecordingResponse(session_id=session_id, kept=True)
 
 
 @router.get("/status/{session_id}", response_model=RecordingStatus)
@@ -1054,6 +1147,17 @@ class NoiseSuppressionStatus(ApiModel):
     pending: bool
 
 
+class DefaultMicStatus(ApiModel):
+    supported: bool  # wpctl is there (never on a Mac: there is no virtual source)
+    enabled: bool  # the persisted setting (virtual_mic_default)
+    active: bool  # the virtual source is PipeWire's default source now
+    previous: str | None  # node.name of the default from before, given back at stop
+    previous_description: str | None
+    reason: str | None  # why it could not be made the default
+    # Changed while recording: used from the next recording on.
+    pending: bool
+
+
 class EchoCancelResponse(ApiModel):
     supported: bool
     reason: str | None
@@ -1069,6 +1173,14 @@ class EchoCancelResponse(ApiModel):
     voice_processing: bool
     # DeepFilterNet behind the canceller (audio/noise_suppression.py).
     noise_suppression: NoiseSuppressionStatus
+    # The virtual source other apps pick (node.name and display name; None when not running).
+    source_name: str | None
+    source_description: str | None
+    # The real microphone the canceller hears (the chosen one, or the default source).
+    listening_to: str | None
+    listening_to_description: str | None
+    # "Make it the default microphone".
+    default_mic: DefaultMicStatus
 
 
 class EchoCancelRequest(ApiModel):
@@ -1079,6 +1191,8 @@ class EchoCancelRequest(ApiModel):
     noise_suppression: bool | None = None
     noise_suppression_db: int | None = Field(default=None, ge=1, le=100)
     noise_suppression_record: bool | None = None
+    # Make the virtual source PipeWire's default source while it runs; omitted = keep.
+    make_default: bool | None = None
 
 
 def _wanted_mic(ctx: AppContext) -> str | None:
@@ -1087,15 +1201,18 @@ def _wanted_mic(ctx: AppContext) -> str | None:
 
 async def _echo_response(ctx: AppContext) -> EchoCancelResponse:
     from ...audio import noise_suppression as ns
+    from ...audio.echo_cancel import SOURCE_NODE
 
     st = await ctx.echo.status()
-    description = None
-    if st.mic:
+    names: dict[str, str] = {}
+    if st.active:
         try:
             devices = await asyncio.to_thread(list_devices)
-            description = next((d.description for d in devices if d.name == st.mic), None)
+            names = {d.name: d.description for d in devices}
         except Exception:
             logger.debug("Could not list devices for the echo canceller's mic", exc_info=True)
+    description = names.get(st.mic) if st.mic else None
+    mac = sys.platform == "darwin"
     pending = _wanted_mic(ctx) if st.active and _wanted_mic(ctx) != st.mic else None
     ns_ok, ns_reason = ns.supported()
     return EchoCancelResponse(
@@ -1107,7 +1224,7 @@ async def _echo_response(ctx: AppContext) -> EchoCancelResponse:
         mic=st.mic,
         mic_description=description,
         pending_mic=pending,
-        voice_processing=sys.platform == "darwin",
+        voice_processing=mac,
         noise_suppression=NoiseSuppressionStatus(
             supported=ns_ok,
             reason=ns_reason or st.denoise_error,
@@ -1118,6 +1235,19 @@ async def _echo_response(ctx: AppContext) -> EchoCancelResponse:
             downloaded=ns.plugin_path(ctx.settings.models_dir) is not None,
             download_mb=round(ns.PLUGIN.size / 1_000_000),
             pending=st.active and ctx.echo.denoise != ctx.echo_denoise(),
+        ),
+        source_name=SOURCE_NODE if st.active and not mac else None,
+        source_description=names.get(SOURCE_NODE) if st.active and not mac else None,
+        listening_to=st.listening_to,
+        listening_to_description=names.get(st.listening_to) if st.listening_to else None,
+        default_mic=DefaultMicStatus(
+            supported=not mac and shutil.which("wpctl") is not None,
+            enabled=ctx.settings.virtual_mic_default,
+            active=st.is_default,
+            previous=st.previous_default,
+            previous_description=names.get(st.previous_default) if st.previous_default else None,
+            reason=st.default_error,
+            pending=st.active and ctx.echo.make_default != ctx.settings.virtual_mic_default,
         ),
     )
 
@@ -1131,11 +1261,16 @@ async def _apply_echo_config(ctx: AppContext, device_ids: list[int]) -> list[int
     if not (ctx.echo.active and ctx.settings.echo_cancel):
         return device_ids
     denoise = ctx.echo_denoise()
-    if ctx.echo.mic == _wanted_mic(ctx) and ctx.echo.denoise == denoise:
+    make_default = ctx.settings.virtual_mic_default
+    if (
+        ctx.echo.mic == _wanted_mic(ctx)
+        and ctx.echo.denoise == denoise
+        and ctx.echo.make_default == make_default
+    ):
         return device_ids
     old_id = find_source_node()
     try:
-        st = await ctx.echo.start(_wanted_mic(ctx), denoise)
+        st = await ctx.echo.start(_wanted_mic(ctx), denoise, make_default=make_default)
     except ValueError as e:
         logger.warning("%s", e)
         return device_ids
@@ -1179,15 +1314,24 @@ async def echo_cancel_set(request: EchoCancelRequest, ctx: AppContext = Depends(
         "noise_suppression": request.noise_suppression,
         "noise_suppression_db": request.noise_suppression_db,
         "noise_suppression_record": request.noise_suppression_record,
+        "virtual_mic_default": request.make_default,
     }
     for key, value in wanted.items():
         if value is not None and value != getattr(ctx.settings, key):
             setattr(ctx.settings, key, value)
             changed = True
     if request.enabled:
-        # A change while recording waits for the next recording (see _apply_echo_config).
-        if not (ctx.echo.active and ctx.active_recordings):
-            st = await ctx.echo.start(_wanted_mic(ctx), ctx.echo_denoise())
+        # A change while recording waits for the next recording (see _apply_echo_config), except
+        # the default microphone alone when no restart is needed for it (the capture is pinned).
+        only_default = (
+            ctx.echo.mic == _wanted_mic(ctx)
+            and ctx.echo.denoise == ctx.echo_denoise()
+            and (not ctx.settings.virtual_mic_default or ctx.echo.capture_mic is not None)
+        )
+        if not (ctx.echo.active and ctx.active_recordings) or only_default:
+            st = await ctx.echo.start(
+                _wanted_mic(ctx), ctx.echo_denoise(), make_default=ctx.settings.virtual_mic_default
+            )
             if not st.active:
                 raise HTTPException(
                     status_code=400, detail=st.reason or "Could not start echo cancellation"
@@ -1200,6 +1344,40 @@ async def echo_cancel_set(request: EchoCancelRequest, ctx: AppContext = Depends(
     if changed:
         save_settings(ctx.settings)
     return await _echo_response(ctx)
+
+
+class VirtualMicState(ApiModel):
+    supported: bool  # a virtual source can run here (never on a Mac)
+    on: bool  # it runs now
+    source_description: str | None  # the name to pick in other apps
+
+
+class VirtualMicRequest(ApiModel):
+    on: bool
+
+
+def _virtual_mic_state(st: EchoCancelResponse) -> VirtualMicState:
+    return VirtualMicState(
+        supported=st.supported and not st.voice_processing,
+        on=st.active,
+        source_description=st.source_description,
+    )
+
+
+@router.get("/virtual-mic", response_model=VirtualMicState)
+async def virtual_mic_state(ctx: AppContext = Depends(get_ctx)):
+    """The virtual microphone, for the desktop shell's tray item (token-free from this machine:
+    auth.py LOCAL_PATHS)."""
+    return _virtual_mic_state(await _echo_response(ctx))
+
+
+@router.post("/virtual-mic", response_model=VirtualMicState)
+async def virtual_mic_set(request: VirtualMicRequest, ctx: AppContext = Depends(get_ctx)):
+    """Turn the virtual microphone on or off with its saved choices (tray, `mnemosyne --mic`):
+    the echo canceller as POST /echo-cancel with only `enabled`."""
+    if sys.platform == "darwin":
+        raise HTTPException(status_code=400, detail="There is no virtual microphone on a Mac")
+    return _virtual_mic_state(await echo_cancel_set(EchoCancelRequest(enabled=request.on), ctx))
 
 
 # ---- levels and the capture self-test ------------------------------------------

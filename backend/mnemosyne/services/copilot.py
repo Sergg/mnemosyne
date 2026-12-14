@@ -22,6 +22,7 @@ from ..models.transcript import TranscriptSegment
 from ..summarization.privacy import is_cloud
 from ..summarization.prompts import extract_json, transcript_lines
 from .copilot_notes import add_new
+from .meeting_types import session_type
 
 if TYPE_CHECKING:
     from ..api.context import AppContext
@@ -58,6 +59,10 @@ def copilot_hint(notes: CopilotNotes | None) -> str:
     """The live notes as extra instructions for the final summary (empty when there are none)."""
     if notes is None:
         return ""
+    if notes.board is not None:
+        from .copilot_board import hint
+
+        return hint(notes.board)
     parts = [
         ("Decided", notes.decisions),
         ("To do", [f"{a.text} ({a.owner})" if a.owner else a.text for a in notes.action_items]),
@@ -140,6 +145,53 @@ def _loose_json(raw: str) -> dict | None:
 
 def _segment_dicts(segments: list[TranscriptSegment]) -> list[dict]:
     return [s.model_dump() for s in segments]
+
+
+def use_board(enabled: bool, provider: str, previous: CopilotNotes | None) -> bool:
+    """Whether this update keeps a board: the setting on, not the built-in model (too small to
+    give operations reliably), and the meeting's notes not already flat (a recording's notes
+    keep their shape; a new recording of the meeting starts afresh)."""
+    if not enabled or provider == "local":
+        return False
+    return previous is None or previous.board is not None or previous.lines == 0
+
+
+async def update_board(
+    complete: Complete,
+    previous: CopilotNotes | None,
+    session_id: str,
+    segments: list[TranscriptSegment],
+    agenda: list[str] | None = None,
+    sections: list[str] | None = None,
+    watch_for: list[str] | None = None,
+) -> CopilotNotes | None:
+    """The board with the lines after `previous.lines` folded in by the model's operations;
+    the flat lists are its projection. None if the reply had no readable operations.
+    `sections` and `watch_for` come from the meeting's type (MeetingType.board_sections,
+    watch_for)."""
+    from . import copilot_board as cb
+
+    start = previous.lines if previous else 0
+    new = segments[start:]
+    if not new:
+        return previous
+    board = cb.seed_watch(previous.board if previous else None, watch_for)
+    sections = cb.clean_names(sections)
+    raw = await complete(
+        cb.system_prompt(agenda, sections, watch=bool(board and board.watch)),
+        cb.user_prompt(board, agenda, transcript_lines(_segment_dicts(new))),
+    )
+    ops = cb.parse_ops(raw)
+    if ops is None:
+        return None
+    board = cb.apply_ops(board, ops, len(agenda or []), sections)
+    fresh = CopilotNotes(
+        session_id=session_id, lines=len(segments), board=board, **cb.project(board)
+    )
+    if previous is not None:
+        fresh.agenda_covered = sorted(set(fresh.agenda_covered) | set(previous.agenda_covered))
+        fresh.added = list(previous.added)
+    return fresh
 
 
 async def update_notes(
@@ -241,6 +293,8 @@ def copilot_runner(app: AppContext, session_id: str, tick: float = 5.0):
         interval = max(30, app.settings.copilot_interval_seconds)
         ctx.update("Copilot listening")
         updates, last = 0, time.monotonic()
+        # Two unreadable board replies in a row: the flat notes for the rest of the recording.
+        board_failures = 0
         try:
             while True:
                 await asyncio.sleep(tick)
@@ -263,8 +317,24 @@ def copilot_runner(app: AppContext, session_id: str, tick: float = 5.0):
                     continue
                 current = app.sessions.get_session(session_id)
                 agenda = [a.text for a in current.agenda] if current else []
+                board = board_failures < 2 and use_board(
+                    app.settings.copilot_board, provider, notes
+                )
+                kind = session_type(app.settings, current) if current else None
                 try:
-                    fresh = await update_notes(complete, notes, session_id, segments, agenda)
+                    if board:
+                        fresh = await update_board(
+                            complete,
+                            notes,
+                            session_id,
+                            segments,
+                            agenda,
+                            kind.board_sections if kind else None,
+                            kind.watch_for if kind else None,
+                        )
+                        board_failures = board_failures + 1 if fresh is None else 0
+                    else:
+                        fresh = await update_notes(complete, notes, session_id, segments, agenda)
                 except Exception as e:  # provider down: try again next round
                     logger.warning("Copilot update failed: %s", e)
                     ctx.update(f"Copilot: {e}")

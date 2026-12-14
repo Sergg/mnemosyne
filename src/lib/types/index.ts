@@ -12,6 +12,7 @@ export type StartRecordingResponse = S['StartRecordingResponse'];
 export type StopRecordingResponse = Omit<S['StopRecordingResponse'], 'session'> & { session: SessionDetail };
 export type RecordingStatus = S['RecordingStatus'];
 export type ActiveRecording = S['ActiveRecording'];
+export type KeepRecordingResponse = S['KeepRecordingResponse'];
 export type Bookmark = S['Bookmark'];
 export type LiveFlag = S['LiveFlag'];
 export type LiveEdit = S['LiveEdit'];
@@ -26,9 +27,22 @@ export type HistoryPart = S['HistoryPart'];
 export type HistoryEvent = S['HistoryEvent'];
 export type HistoryFile = S['HistoryFile'];
 export type Asset = S['Asset'];
+export type MarkdownExport = S['MarkdownExport'];
+export type MarkdownExportRequest = S['MarkdownExportRequest'];
+export type MarkdownPart = MarkdownExportRequest['parts'][number];
+export type TranscriptOptions = S['TranscriptOptions'];
+export type ManyMarkdownRequest = S['ManyMarkdownRequest'];
+export type SubtitlesRequest = S['SubtitlesRequest'];
+export type SubtitlesExport = S['SubtitlesExport'];
+export type ResourceMention = S['ResourceMention'];
 export type ExternalNotes = S['ExternalNotes'];
 export type LibraryAsset = S['LibraryAsset'];
 export type AgendaItem = S['AgendaItem-Output'];
+export type MeetingType = S['MeetingType'];
+export type TypeSection = S['TypeSection'];
+export type TypeResource = S['TypeResource'];
+export type SummarySection = S['SummarySection'];
+export type TypeSuggestion = S['TypeSuggestion'];
 export type GlossarySuggestion = S['GlossarySuggestion'];
 export type AddCorrectionResult = S['AddCorrectionResult'];
 export type SessionDetail = S['Session'];
@@ -141,6 +155,10 @@ export type Quote = S['Quote'];
 export type EchoCancelStatus = S['EchoCancelResponse'];
 export type Diagnostics = S['Diagnostics'];
 export type CopilotNotes = S['CopilotNotes'];
+export type CopilotBoard = S['CopilotBoard'];
+export type BoardThread = S['BoardThread'];
+export type BoardItem = S['BoardItem'];
+export type WatchItem = S['WatchItem'];
 export type SessionUsage = S['SessionUsage'];
 export type StorageReport = S['StorageReport'];
 export type BackupStatus = S['BackupStatus'];
@@ -208,6 +226,7 @@ export type BackendEvent =
   | { type: 'mention'; session_id: string; keyword: string; speaker: string; text: string; start: number }
   | { type: 'meeting_app'; status: 'started' | 'stopped'; app: string }
   | { type: 'copilot_notes'; session_id: string; notes: CopilotNotes }
+  | ({ type: 'meeting_type_suggestion' } & TypeSuggestion) // "This looks like a 1:1" (backend services/type_suggest.py)
   | { type: 'levels'; session_id: string; levels: Record<string, Level> }
   | { type: 'bookmarks'; session_id: string } // a meeting's bookmarks changed
   | { type: 'comments'; session_id: string; mentions: string[] } // a meeting's comments changed; mentions: user ids newly @named
@@ -226,7 +245,14 @@ export type BackendEvent =
       device_id: number;
       state: 'stopped' | 'stalled' | 'silent' | 'ok';
       message: string;
-    };
+    }
+  // Nobody has spoken for `minutes` (backend audio/silence_watch.py): the recording stops at
+  // `stop_at` (unix seconds) unless someone speaks or it is kept (POST /api/audio/keep/{id}).
+  | { type: 'silence_warning'; session_id: string; minutes: number; stop_at: number }
+  | { type: 'silence_cleared'; session_id: string; kept: boolean } // speech again, or kept
+  // The backend stopped a recording (any Stop, or by itself: reason "silence", "browser_gone",
+  // "app_gone"); `job_id` is its `finish` job.
+  | { type: 'recording_stopped'; session_id: string; reason: string; job_id: string; will_transcribe: boolean };
 
 // ---- Live notes: /ws/notes/{session_id} (docs/api-reference.md "Live notes") -------------------
 // Binary messages (0xDE delta, 0xAF artifact) go both ways and are not described here.

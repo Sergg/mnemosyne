@@ -188,6 +188,10 @@ extra out uninstalls it; `onnx` is Parakeet). The `gpu` extra pulls torch
   Triton for 80 KB of shared memory on the streaming shapes, more than Turing (RTX 20xx) has.
   `MNEMOSYNE_GPU_TESTS=1 uv run pytest tests/test_nemotron_stream.py -s` checks it against NeMo's own
   chunked pass (needs the AMI files); re-run it when bumping NeMo.
+- The offline Nemotron diarizer (0.36.1) runs recordings over 45 min (and any whole-file pass that hits CUDA OOM) through the same
+  streaming step in chunks (`NemotronDiarizer._chunked`, `ChunkBackend`): NeMo's whole-file STFT asked 2.49 GiB at once
+  for a 3.6 h recording (2026-12-09). Constant ~420 MiB, identical turns on AMI; `MNEMOSYNE_GPU_TESTS=1 uv run pytest
+  tests/test_nemotron.py -s -k chunked` checks it.
 - The AppImage runs the backend, web app and link sidecar from a copy in
   `<app data>/runtime/<version>` (lib.rs `runtime_copy`): its own mount vanishes when it exits, and
   the backend may outlive it. Edit the bundled sources, never that copy. The copy is reused while
@@ -824,6 +828,40 @@ install recorded it (ModelMismatch: install again), is stopped after `unload_mod
 when that is erased or audio retention removes it (`narration.forget_meeting`). A tagged import logs `synthetic_audio`, and `SpeakerService.rename` never enrols from
 it. Never play a narration or test audio on the machine (see Gotchas). Tests: tests/voice_fakes.py (pitches as voices; WAV in place
 of ffmpeg where it is missing) and a stand-in worker in test_synthesis_engines.py.
+
+Meeting type playbooks (released as 0.36.0, docs/plans/2026-12-07-meeting-type-playbooks.md, API in docs/api-reference.md "Meeting type
+playbooks"): types stay settings; every new `MeetingType` field is optional. Recognition (services/meeting_types.py `match_type`):
+calendar series (`Session.series`, column `sessions.series`, the event uid without `@<start>`, set by `_apply_calendar`; local, not
+synced, not in records meta), people/emails/@domains, organizations, then title words. `apply_playbook` (SessionService `on_typed`)
+fills an empty agenda from `agenda_template` plus the previous series meeting's open items and attaches `resources`. Summaries get
+`sections` (`SummaryData.sections`, JSON key "sections", map-reduce through `part_payload`/`merge_sections`; REPLACED by a new summary,
+not merged by summary_doc; default [] so records digests are unchanged) and, with `series_memory`, the previous series meeting's
+decisions and open items plus a `since_last` section. `followup_style` goes into the follow-up prompt. Presets in
+services/meeting_type_presets.py. A `type_suggest` job (services/type_suggest.py) suggests a type once, 3 minutes into a recording
+of an untyped meeting, `think=False`; it never sets one. The copilot board takes the type's `board_sections` (a point's `section`) and `watch_for` (`CopilotBoard.watch`, the `seen` op).
+
+Copilot board (released as 0.36.0, docs/plans/2026-12-07-copilot-board-meeting-types-virtual-mic.md part 1): the live
+copilot keeps topics (services/copilot_board.py, `CopilotNotes.board`, setting `copilot_board`): the model answers
+with operations on the board's ids (`apply_ops`, at most 2 new topics an update), never rewrites it; the flat lists
+are its projection (`project`) so the summary hint, live to-dos and Ask read them as before. Provider `local`, the
+setting off, a recording already flat, or two unreadable replies: the flat notes. In the notes each topic is a
+`### <title>` cp line (CopilotAdded `thread`, kinds topic/answer) and later items go after their topic's last line.
+Panel: components/CopilotBoard.svelte (Now, watch-for chips, topics with points grouped by section, Catch me up;
+compact when the copilot writes the notes). A meeting type's `board_sections` and `watch_for` shape it (`seed_watch`,
+the `seen` op; seen subjects go into the notes under `### Watch for`, never-seen ones into the summary hint).
+
+Stopping on silence (released as 0.36.1, docs/plans/2026-12-09-silence-auto-stop.md): every recording, started by hand too, is watched
+for SPEECH (Silero, audio/silence_watch.py, in routes/audio.py `_stream_levels`), not level: a speech second counts only as the
+5th within 30 s on any source (Silero fires on stray noise seconds). After `auto_stop_silence_minutes` (10) without it:
+`silence_warning`, an amber notice (Keep recording = no silence stop for that recording, `POST /api/audio/keep/{id}`), and two
+minutes of recording later `stop_active(reason="silence")` with `RecordingSession.keep_seconds`: the encoder (`convert_to_opus`
+`seconds`) cuts each source one minute after the last speech, before anything is sealed. No Silero: never stops. The window's
+old level rule for auto-started recordings is gone. Replayed over the library: no real meeting warned at 10 minutes.
+
+Markdown export (released as 0.37.0, routes/export.py, export/subtitles.py): the Export tab downloads a meeting as markdown with
+the parts chosen (`render_meeting_note` `parts`, plain or Obsidian style, transcript timestamps/merge/range), copies it as rich
+text, and writes .srt/.vtt; several meetings as one file or a zip (`POST /api/export/markdown`, ExportMeetingsDialog.svelte).
+Saving to a path is this computer only (`_this_computer`).
 
 Candidates next: offline installer (pre-seeded uv cache). Flathub is on hold (Corey, 2026-09-29).
 

@@ -36,6 +36,7 @@ from .routes.jobs import router as jobs_router
 from .routes.live_flags import edits_router as live_edits_router
 from .routes.live_flags import router as live_flags_router
 from .routes.local_model import router as local_model_router
+from .routes.meeting_types import router as meeting_types_router
 from .routes.mobile import router as mobile_router
 from .routes.models import router as models_router
 from .routes.notes_media import router as notes_media_router
@@ -81,13 +82,14 @@ def create_app(settings: Settings | None = None, keystore=None) -> FastAPI:
             watching[1].cancel()
         await ctx.shutdown()
 
-    app = FastAPI(title="Mnemosyne Backend", version="0.35.1", lifespan=lifespan)
+    app = FastAPI(title="Mnemosyne Backend", version="0.37.0", lifespan=lifespan)
     app.state.ctx = ctx
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["X-Filename"],  # a download's name (routes/export.py), read by the window
     )
 
     @app.exception_handler(access.Forbidden)
@@ -119,6 +121,7 @@ def create_app(settings: Settings | None = None, keystore=None) -> FastAPI:
     app.include_router(models_router)
     app.include_router(export_router)
     app.include_router(settings_router)
+    app.include_router(meeting_types_router)
     app.include_router(jobs_router)
     app.include_router(speakers_router)
     app.include_router(segments_router)
