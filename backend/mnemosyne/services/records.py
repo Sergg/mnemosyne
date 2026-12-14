@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Literal
 
 from .. import access
 from ..models.base import ApiModel
+from ..models.session import keyframe_sha
 from ..storage.records import (
     PARTS,
     audio_entry,
@@ -50,7 +51,7 @@ from ..storage.records import (
     manifest_problems,
     summary_data_payload,
 )
-from . import notes_media
+from . import keyframes, notes_media
 from .storage_service import ErasureNotSealed
 
 if TYPE_CHECKING:
@@ -117,6 +118,7 @@ def audio_files(session: Session) -> list[Path]:
     if session.origin:  # recorded on another computer: its audio is not here
         return []
     paths = [r.path for r in session.recordings] + [session.audio_file or ""]
+    paths += [v.path for v in session.video_segments]  # the screen video, file by file
     return [Path(p) for p in dict.fromkeys(paths) if p and Path(p).is_file()]
 
 
@@ -686,8 +688,10 @@ def seal_erasure(
     by: str,
     reason: str,
     deletion: int | Callable[[], int] | None,
+    files: list[Path] | None = None,
 ) -> dict | None:
     """Seal the deletion of a meeting's audio, BEFORE its files go (blocking: hashes the audio).
+    `files`: only these (the video alone, StorageService.delete_video); the rest stays.
 
     Each file's plaintext is hashed and moved from the manifest's `audio` into `erased`, with who,
     when, why and the deletion log's entry (`deletion`: its id, or a function that writes it and
@@ -701,7 +705,11 @@ def seal_erasure(
     then not delete (retention skips the meeting this pass; a manual deletion answers 409)."""
     try:
         session = app.repo.get(session_id)
-        files = audio_files(session) if session is not None else []
+        present = audio_files(session) if session is not None else []
+        if files is not None:
+            wanted = {str(f) for f in files}
+            present = [p for p in present if str(p) in wanted]
+        files = present
         if not files:
             if callable(deletion):
                 deletion()  # the deletion is logged all the same
@@ -851,6 +859,11 @@ One folder per meeting:
   audio/             the recordings (each channel and the mix), unencrypted
   media/             the images in the meeting's notes, as <sha256>.<webp|jpeg>, unencrypted
                      (only for meetings that have any; the seals cover the notes' text, not them)
+  keyframes.json     the key frames of the meeting's screen video: time, note, what was read on
+                     the screen and how it was described (only for meetings that have any)
+  keyframes/         their pictures, as <sha256>.<webp|jpeg>, unencrypted
+  video/             the screen video, unencrypted, when the export was asked to include it;
+                     otherwise record.json lists the files under "left_out"
 
 deletions.json lists meetings and audio deleted in the period, with who, when and why.
 
@@ -881,6 +894,9 @@ class ExportRequest(ApiModel):
     session_ids: list[str] = []
     start: date | None = None  # meetings created on start..end, inclusive
     end: date | None = None
+    # The screen video's files too (large); without it they are listed in record.json
+    # `left_out` and the offline check notes them instead of calling them missing.
+    include_video: bool = False
 
 
 def _meetings(app: AppContext, request: ExportRequest) -> list[Session]:
@@ -929,6 +945,23 @@ def export_zip(app: AppContext, request: ExportRequest, dest: Path, progress=Non
                 "meeting_type": session.meeting_type,
                 "owner_id": session.owner_id,
                 "agenda": [a.model_dump(mode="json") for a in session.agenda],
+                # The sealed meta covers these when there are any (storage/records.py
+                # meta_payload), so the offline check recomputes it from this file.
+                **(
+                    {"keyframes": [k.model_dump(mode="json") for k in session.keyframes]}
+                    if session.keyframes
+                    else {}
+                ),
+                **(
+                    {
+                        "video_segments": [
+                            v.model_dump(mode="json", exclude={"path"})
+                            for v in session.video_segments
+                        ]
+                    }
+                    if session.video_segments
+                    else {}
+                ),
                 "legal_hold": session.legal_hold,
                 "kept_until": until.isoformat() if until else None,
                 "shared_with": [
@@ -970,6 +1003,13 @@ def export_zip(app: AppContext, request: ExportRequest, dest: Path, progress=Non
                 f"{folder}/summary_data.json",
                 json.dumps(summary_data_payload(session.summary_data), indent=1).encode(),
             )
+            files = audio_files(session)
+            videos = {Path(v.path) for v in session.video_segments if v.path}
+            left_out = [
+                p.name.removesuffix(".enc")
+                for p in files
+                if p in videos and not request.include_video
+            ]
             check = verify(app, session.id)
             all_seals = app.repo.seals(session.id)
             seals = {"seals": all_seals, "verified": check.model_dump(mode="json")}
@@ -981,6 +1021,7 @@ def export_zip(app: AppContext, request: ExportRequest, dest: Path, progress=Non
                 "parts": RECORD_FILES,
                 "verification": check.model_dump(mode="json"),
                 "erased": [e.model_dump(mode="json") for e in check.erased],
+                "left_out": left_out,  # recorded files not in this export on purpose (video)
             }
             put(f"{folder}/record.json", json.dumps(record, indent=1, default=str).encode())
             flags, reviews = app.repo.flags(session.id), app.repo.reviews(session.id)
@@ -998,11 +1039,31 @@ def export_zip(app: AppContext, request: ExportRequest, dest: Path, progress=Non
                 put(
                     f"{folder}/guest_notes.json", json.dumps(guests, indent=1, default=str).encode()
                 )
-            for path in audio_files(session):
+            for path in files:
+                name = path.name.removesuffix(".enc")
+                if name in left_out:
+                    continue
+                kind = "video" if path in videos else "audio"
                 with plaintext(path, app.file_key) as plain:
-                    put(
-                        f"{folder}/audio/{path.name.removesuffix('.enc')}", Path(plain).read_bytes()
-                    )
+                    put(f"{folder}/{kind}/{name}", Path(plain).read_bytes())
+            if session.keyframes:  # metadata and pictures, decrypted
+                put(
+                    f"{folder}/keyframes.json",
+                    json.dumps(
+                        [k.model_dump(mode="json") for k in session.keyframes], indent=1
+                    ).encode(),
+                )
+                seen: set[str] = set()
+                for kf in session.keyframes:
+                    sha = keyframe_sha(kf)
+                    if not sha or sha in seen:
+                        continue
+                    seen.add(sha)
+                    try:
+                        data, ext = keyframes.read_image(app, session.id, sha)
+                    except FileNotFoundError:  # not on this computer
+                        continue
+                    put(f"{folder}/keyframes/{sha}.{ext}", data)
             for row in app.repo.media_rows(session.id):  # the notes' images
                 try:
                     data = notes_media.read(app, session.id, row["sha256"])

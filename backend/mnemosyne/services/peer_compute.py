@@ -144,8 +144,10 @@ def lent_providers(ctx: AppContext) -> list[str]:
 
 
 async def catalog(ctx: AppContext) -> list[dict]:
-    """[{provider, models, max_chars}] of the lent providers that have models; the default
-    model first."""
+    """[{provider, models, max_chars, vision}] of the lent providers that have models; the
+    default model first. `vision`: those of its models that take images."""
+    from ..summarization.provider import vision_of
+
     out = []
     st = ctx.settings
     for name in lent_providers(ctx):
@@ -155,11 +157,18 @@ async def catalog(ctx: AppContext) -> list[dict]:
             continue
         if name == st.default_provider and st.default_model in models:
             models = [st.default_model] + [m for m in models if m != st.default_model]
+        vision: list[str] = []
+        if (seer := vision_of(provider)) is not None:
+            try:
+                vision = list(await seer.vision_models())
+            except Exception as e:  # noqa: BLE001 - lend the text models anyway
+                logger.info("Vision models of %s not listed: %s", name, e)
         out.append(
             {
                 "provider": name,
                 "models": models,
                 "max_chars": int(getattr(provider, "max_chars", 0) or 0),
+                "vision": vision,
             }
         )
     return out

@@ -22,6 +22,7 @@ from ..models.transcript import TranscriptSegment
 from ..storage.crypto import plaintext_async
 from ..summarization.privacy import LOCAL_ONLY_ERROR, is_cloud, redact_transcript
 from ..summarization.prompts import (
+    known_screens,
     meeting_date_instructions,
     notes_items_hint,
     open_tasks_hint,
@@ -36,7 +37,8 @@ from ..transcription.glossary import (
 )
 from ..transcription.speaker_embedders import thresholds
 from . import history, live_flags
-from .copilot import agenda_hint, bookmark_hint, copilot_hint
+from .copilot import agenda_hint, bookmark_hint, copilot_hint, keyframe_lines
+from .keyframe_recognition import counted
 from .prefs import for_meeting
 from .tasks import add_live_todos, carry_over, same_item
 
@@ -467,6 +469,11 @@ def summarize_session(
         from .shared_notes import fold_now
 
         await fold_now(app, session_id)  # live notes typed so far are in Session.notes
+        from . import keyframe_recognition
+
+        # Key frames still being read: their text and descriptions go into the summary (at most
+        # keyframes_timeout of waiting).
+        await keyframe_recognition.wait_for(app, session_id)
         session = app.sessions.get_session(session_id)
         if session is None:
             raise ValueError(f"Session {session_id} not found")
@@ -529,6 +536,9 @@ def summarize_session(
         marked = bookmark_hint(session.bookmarks, session.transcript)
         if marked:
             instr = f"{instr}\n{marked}".strip()
+        # What was shown on screen (key frames): the summarizer puts each in the part of the
+        # meeting it falls in, with how to answer "screens".
+        frames = [] if notes_only else keyframe_lines(session.keyframes)
         # The meeting type's sections, and what changed since the previous meeting of its
         # series (services/meeting_types.py).
         from .meeting_types import SINCE_LAST_SECTION, series_memory_hint, type_sections
@@ -564,12 +574,19 @@ def summarize_session(
                 instructions=instr,
                 on_progress=ctx.update,
                 sections=sections or None,
+                frames=frames or None,
+                frames_chars=app.settings.keyframes_prompt_chars,
             )
         except Exception as e:
             ctx.emit({"type": "error", "session_id": session_id, "message": str(e)})
             history.log(app, session_id, "summarize_failed", provider=prov, error=str(e))
             raise
         result["data"].source_hash = transcript_hash(session.transcript)
+        # Screens may name only this meeting's frames (counted ones), in their time order.
+        result["data"].screens = known_screens(
+            result["data"].screens,
+            [k.id for k in sorted(session.keyframes, key=lambda k: k.at) if counted(k)],
+        )
         # The model cites resources as [R1]: links in the body, mentions by asset id.
         from .assets import link_citations, resolve_mentions
 

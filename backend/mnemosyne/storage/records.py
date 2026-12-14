@@ -172,8 +172,49 @@ def comments_payload(comments: Iterable) -> list[dict]:
     return sorted(out, key=lambda c: c["id"])
 
 
+def keyframes_payload(keyframes: Iterable | None) -> list[dict]:
+    """A meeting's key frames (services/keyframes.py) without their pictures, which are named by
+    their SHA-256 (`image`): time, note, origin, what was read and described."""
+    out = []
+    for k in keyframes or []:
+        out.append(
+            {
+                "id": _get(k, "id", ""),
+                "at": round(float(_get(k, "at", 0.0) or 0.0), 2),
+                "note": _get(k, "note", ""),
+                "origin": _get(k, "origin", "manual"),
+                "image": _get(k, "image", ""),
+                "ocr_text": _get(k, "ocr_text"),
+                "description": _get(k, "description"),
+            }
+        )
+    return sorted(out, key=lambda k: (k["at"], k["id"]))
+
+
 def meta_payload(session) -> dict:
-    """Name, participants, attendees, meeting type, owner and agenda (text and covered)."""
+    """Name, participants, attendees, meeting type, owner and agenda (text and covered); the key
+    frames and the video's segments only when there are any, so the digest of a meeting without
+    video stays what it was (older seals keep verifying)."""
+    out = _meta_base(session)
+    keyframes = keyframes_payload(_get(session, "keyframes", None))
+    if keyframes:
+        out["keyframes"] = keyframes
+    segments = [
+        {
+            "id": _get(v, "id", ""),
+            "part": _get(v, "part", 0),
+            "offset": round(float(_get(v, "offset", 0.0) or 0.0), 2),
+            "duration": round(float(_get(v, "duration", 0.0) or 0.0), 2),
+            "label": _get(v, "label", ""),
+        }
+        for v in (_get(session, "video_segments", None) or [])
+    ]
+    if segments:
+        out["video"] = sorted(segments, key=lambda v: (v["offset"], v["id"]))
+    return out
+
+
+def _meta_base(session) -> dict:
     return {
         "name": _get(session, "name", ""),
         "participants": list(_get(session, "participants", None) or []),

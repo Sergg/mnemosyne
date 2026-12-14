@@ -2,7 +2,9 @@
 `apply_vault_edits`) and kept out of phase 1's text merge (`_merge_note`).
 
 The projection sections are "## Summary" (the body), "## Decisions", "## Action Items" (with
-"### Others") and "## Open Questions": what export/templates.py renders from the summary. Each
+"### Others") and "## Open Questions": what export/templates.py renders from the summary. The
+generated sections ("## Screens", "## Key frames", "## Video") are cut out the same way and
+never read back. Each
 runs from its heading to the next "# "/"## " heading (or the callout of another assistant's
 notes); only the first of each counts. In the item sections every top-level bullet is an entry:
 its id is the `^m-<id>` block id at the end of the line (none: a line the user added), its text
@@ -30,6 +32,9 @@ HEADINGS = {
     "Action Items": "action_items",
     "Open Questions": "open_questions",
 }
+# Sections the export generates whole and never reads back (the summary's screens, the key
+# frames, the video): cut out of the text merge like the projection, skipped by `parse`.
+GENERATED = {"Screens": "screens", "Key frames": "keyframes", "Video": "video"}
 ITEM_SECTIONS = ("decisions", "action_items", "open_questions")
 OTHERS = "others"  # the head of "### Others" (an annex key: "@others")
 
@@ -98,10 +103,12 @@ def spans(lines: list[str], in_body: set[str] = frozenset()) -> dict[str, tuple[
     for n, line in enumerate(lines):
         bare = line.rstrip("\r\n")
         heading = bool(_HEADING.match(bare))
-        name = HEADINGS.get(bare[3:].strip()) if bare.startswith("## ") else None
+        title = bare[3:].strip() if bare.startswith("## ") else ""
+        name = HEADINGS.get(title) or GENERATED.get(title) if title else None
         if name in out:  # only the first of each counts
             name = None
-        if name is None and current == "summary" and strip_links(bare.strip()) in in_body:
+        may_be_body = name is None or name in GENERATED.values()
+        if may_be_body and current == "summary" and strip_links(bare.strip()) in in_body:
             continue  # a heading of the body itself
         if current is not None and (heading or _CALLOUT.match(bare)):
             out[current] = (start, n)
@@ -138,7 +145,7 @@ def cut(text: str, in_body: set[str] = frozenset()) -> tuple[str, dict[str, str]
 def splice(merged: str, sections: dict[str, str]) -> str:
     """The placeholders of `merged` replaced by `sections` (the rendering's): the first of each
     name; another copy, or one without a section, goes."""
-    marks = {PLACEHOLDER.format(name): name for name in HEADINGS.values()}
+    marks = {PLACEHOLDER.format(name): name for name in (*HEADINGS.values(), *GENERATED.values())}
     used: set[str] = set()
     out: list[str] = []
     for line in merged.splitlines(keepends=True):
@@ -233,6 +240,8 @@ def parse(text: str, known: Known | None = None, in_body: set[str] = frozenset()
     lines = text.splitlines()
     note = Note()
     for name, (start, end) in spans(lines, in_body).items():
+        if name in GENERATED.values():
+            continue
         inner = lines[start + 1 : end]
         if name == "summary":
             note.body = strip_links("\n".join(_trim(list(inner), leading=True)))

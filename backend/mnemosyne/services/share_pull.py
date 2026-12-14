@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import logging
 import threading
 from collections.abc import Awaitable, Callable
@@ -38,6 +39,7 @@ from typing import TYPE_CHECKING, TypeVar
 from .. import access
 from ..config import personal_allowed
 from ..models.contact import ContactPullInfo
+from ..models.session import keyframe_sha
 from ..models.share_hub import SHARE_PROTOCOL, ShareChanges, ShareHello, ShareTombstone
 from ..models.shared_meeting import SharedMeeting
 from . import contacts, notes_media, shared_notes
@@ -486,9 +488,46 @@ class SharePuller:
                 logger.warning("Image %s of shared meeting %s refused: %s", sha, session_id, e)
                 continue
             stored += 1
+        return stored + await self._fetch_frames(client, session_id)
+
+    async def _fetch_frames(self, client: httpx.AsyncClient, session_id: str) -> int:
+        """The images of the copy's key frames that are not here (checked against their hash and
+        type by `keyframes.store_image`); images no frame shows any more are removed."""
+        from . import keyframes
+
+        frames = self.ctx.repo.keyframes(session_id)
+        wanted = {keyframe_sha(k) for k in frames if keyframe_sha(k)}
+        folder = keyframes.folder(self.ctx, session_id)
+        if folder.is_dir():
+            for file in folder.iterdir():
+                if file.is_file() and file.name.split(".", 1)[0] not in wanted:
+                    file.unlink(missing_ok=True)
+        missing = [s for s in wanted if keyframes.image_path(self.ctx, session_id, s) is None]
+        stored = 0
+        for sha in sorted(missing)[:MEDIA_FETCH_MAX]:
+            data = await self._get_blob(client, session_id, sha, keyframes.MAX_BYTES)
+            if data is None:
+                continue
+            if hashlib.sha256(data).hexdigest() != sha:
+                logger.warning("Key frame %s of shared meeting %s: wrong hash", sha, session_id)
+                continue
+            try:
+                await asyncio.to_thread(keyframes.store_image, self.ctx, session_id, data)
+            except keyframes.KeyframeError as e:
+                logger.warning("Key frame %s of shared meeting %s refused: %s", sha, session_id, e)
+                continue
+            stored += 1
+        if stored:
+            keyframes.publish(self.ctx, session_id)
         return stored
 
-    async def _get_blob(self, client: httpx.AsyncClient, session_id: str, sha: str) -> bytes | None:
+    async def _get_blob(
+        self,
+        client: httpx.AsyncClient,
+        session_id: str,
+        sha: str,
+        limit: int = notes_media.IMAGE_MAX_BYTES,
+    ) -> bytes | None:
         async with client.stream("GET", f"/api/share/media/{session_id}/{sha}") as r:
             if r.status_code != 200:
                 logger.info("Image %s of %s: the owner answered %s", sha, session_id, r.status_code)
@@ -496,7 +535,7 @@ class SharePuller:
             data = bytearray()
             async for chunk in r.aiter_bytes():
                 data += chunk
-                if len(data) > notes_media.IMAGE_MAX_BYTES:
+                if len(data) > limit:
                     logger.warning("Image %s of %s is over the size limit", sha, session_id)
                     return None
         return bytes(data)

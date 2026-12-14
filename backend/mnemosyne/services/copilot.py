@@ -99,6 +99,47 @@ def bookmark_hint(bookmarks, transcript) -> str:
     )
 
 
+def keyframe_lines(keyframes) -> list[tuple[float, str]]:
+    """(time, line) of each key frame that counts for the summary (suggestions only once
+    accepted), in time order: `[mm:ss] (frame <id>) note — description — text: ...`."""
+    from ..summarization.prompts import keyframe_line
+    from .keyframe_recognition import counted
+
+    return [
+        (k.at, keyframe_line(k.at, k.id, k.note, k.description or "", k.ocr_text or ""))
+        for k in sorted(keyframes, key=lambda k: k.at)
+        if counted(k)
+    ]
+
+
+def keyframe_hint(keyframes, max_chars: int = 8000) -> str:
+    """What was shown on screen, as extra instructions for the summary (empty when nothing):
+    a line per key frame, `max_chars` in all, and how to answer with "screens"."""
+    from ..summarization.prompts import keyframe_block
+
+    return keyframe_block([line for _, line in keyframe_lines(keyframes)], max_chars)
+
+
+def frames_hint(frames, max_chars: int = 1500) -> str:
+    """Key frames read since the copilot's last update (keyframe_recognition._tell_copilot),
+    short: for its next update."""
+    from ..summarization.prompts import mmss
+
+    lines, size = [], 0
+    for k in frames:
+        said = " — ".join(
+            " ".join(x.split())[:300] for x in (k.note, k.description or "", k.ocr_text or "") if x
+        )
+        line = f"[{mmss(k.at)}] {said}" if said else ""
+        if not line or size + len(line) > max_chars:
+            continue
+        lines.append(line)
+        size += len(line) + 1
+    if not lines:
+        return ""
+    return "\n\nShown on screen since then (use it as context):\n" + "\n".join(lines)
+
+
 def _strings(v) -> list[str]:
     return [x.strip() for x in v if isinstance(x, str) and x.strip()] if isinstance(v, list) else []
 
@@ -321,10 +362,17 @@ def copilot_runner(app: AppContext, session_id: str, tick: float = 5.0):
                     app.settings.copilot_board, provider, notes
                 )
                 kind = session_type(app.settings, current) if current else None
+                # Key frames read since the last update go with this one (and then are gone).
+                frames = app.copilot_frames.pop(session_id, [])
+                shown = frames_hint(frames)
+
+                async def with_frames(system: str, user: str, shown=shown) -> str:
+                    return await complete(system, user + shown)
+
                 try:
                     if board:
                         fresh = await update_board(
-                            complete,
+                            with_frames,
                             notes,
                             session_id,
                             segments,
@@ -334,8 +382,10 @@ def copilot_runner(app: AppContext, session_id: str, tick: float = 5.0):
                         )
                         board_failures = board_failures + 1 if fresh is None else 0
                     else:
-                        fresh = await update_notes(complete, notes, session_id, segments, agenda)
+                        fresh = await update_notes(with_frames, notes, session_id, segments, agenda)
                 except Exception as e:  # provider down: try again next round
+                    if frames:  # their turn comes with the next update
+                        app.copilot_frames.setdefault(session_id, [])[:0] = frames
                     logger.warning("Copilot update failed: %s", e)
                     ctx.update(f"Copilot: {e}")
                     last = time.monotonic()

@@ -12,6 +12,9 @@
 	import StorageSettings from './StorageSettings.svelte';
 	import BackupSettings from './BackupSettings.svelte';
 	import VirtualMicCard from './VirtualMicCard.svelte';
+	import VideoSettings from './VideoSettings.svelte';
+	import { videoState } from '$lib/stores/video.svelte.js';
+	import { getEncryption } from '$lib/api/backend.js';
 	import ObsidianExportAll from './ObsidianExportAll.svelte';
 	import MeetingTypesSettings from './MeetingTypesSettings.svelte';
 	import { calendarState } from '$lib/stores/calendar.svelte.js';
@@ -137,6 +140,8 @@
 		location.reload();
 	}
 	let secrets = $state<Record<SecretKey, string>>(emptySecrets());
+	// Encryption at rest is on: a video copied to the vault is not encrypted there.
+	let encrypted = $state(false);
 	// The effective value; sent only after the person changes it (the backend keeps "automatic" otherwise).
 	let useOurServers = $state(true);
 	let ourTouched = $state(false);
@@ -269,8 +274,23 @@
 				obsidian_link_notes: v.obsidian_link_notes,
 				obsidian_decisions_log: v.obsidian_decisions_log,
 				digest_weekday: v.digest_weekday,
-				digest_hour: v.digest_hour
+				digest_hour: v.digest_hour,
+				video_default: v.video_default,
+				video_remember_source: v.video_remember_source,
+				video_fps: v.video_fps,
+				video_quality: v.video_quality,
+				video_encoder: v.video_encoder,
+				video_cursor: v.video_cursor,
+				video_max_width: v.video_max_width,
+				keyframe_ocr: v.keyframe_ocr,
+				keyframe_describe: v.keyframe_describe,
+				vision_model: v.vision_model,
+				bookmark_snaps_frame: v.bookmark_snaps_frame,
+				keyframe_auto_suggest: v.keyframe_auto_suggest,
+				obsidian_export_video: v.obsidian_export_video,
+				obsidian_export_keyframes: v.obsidian_export_keyframes
 			};
+			encrypted = (await getEncryption().catch(() => null))?.enabled ?? false;
 			providers = await listModels();
 			voices = await listSpeakers();
 			void syncState.load(); // the paired computers, for "Transcribe on"
@@ -333,6 +353,7 @@
 				connToken = connectionState.token;
 			}
 			loadAutoRecordSettings();
+			videoState.applySettings(settings.values.video_default ?? 'off', settings.values.video_remember_source ?? true);
 			calendarState.start(); // the calendar may have been turned on, off or changed
 			void refreshMe(); // supervision on or off shows or hides the Review view
 			void publishingState.loadSettings(); // publish host, default expiry, members may publish
@@ -542,6 +563,9 @@
 					<textarea rows="3" bind:value={form.consent_script} disabled={locked('consent_script')} class={inputClass}></textarea>
 				</label>
 			</section>
+			{#if !teamMode}
+				<VideoSettings bind:form {locked} />
+			{/if}
 			<!-- Auto-record -->
 			<section>
 				<h3 class="text-lg font-semibold text-gray-200 mb-1">Auto-record</h3>
@@ -1270,6 +1294,20 @@
 							<span class="text-sm text-gray-300">Keep a decisions log</span>
 						</span>
 						<span class="block text-[11px] text-gray-600 mt-1">Decisions.md lists every meeting's decisions by date, rewritten on each export.</span>
+					</label>
+					<label class="flex items-center gap-2 col-span-2">
+						<input type="checkbox" bind:checked={form.obsidian_export_keyframes} disabled={locked('obsidian_export_keyframes')} class="rounded border-gray-600 bg-gray-800" />
+						<span class="text-sm text-gray-300">Put key frames in the note (pictures with their time, note, description and text)</span>
+					</label>
+					<label class="col-span-2">
+						<span class="flex items-center gap-2">
+							<input type="checkbox" bind:checked={form.obsidian_export_video} disabled={locked('obsidian_export_video')} class="rounded border-gray-600 bg-gray-800" />
+							<span class="text-sm text-gray-300">Copy the screen video into the vault (with the audio)</span>
+						</span>
+						<span class="block text-[11px] text-gray-600 mt-1">Large files. Deleting the video here does not delete the vault's copy.</span>
+						{#if encrypted && form.obsidian_export_video}
+							<span class="block text-[11px] text-amber-300/80 mt-1">Your meetings are encrypted, but the copy in the vault is not.</span>
+						{/if}
 					</label>
 					<label class="flex items-center gap-2 col-span-2">
 						<input type="checkbox" bind:checked={form.obsidian_auto_export} disabled={locked('obsidian_auto_export')} class="rounded border-gray-600 bg-gray-800" />

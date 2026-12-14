@@ -114,7 +114,15 @@ import type {
   MarkdownExportRequest,
   ManyMarkdownRequest,
   SubtitlesRequest,
-  SubtitlesExport
+  SubtitlesExport,
+  VideoRequest,
+  VideoState,
+  VideoSegment,
+  VideoDoctor,
+  VideoSources,
+  RememberedSource,
+  Keyframe,
+  KeyframeUpdate
 } from '$lib/types/index.js';
 
 import { connectionState } from '$lib/stores/connection.svelte.js';
@@ -173,7 +181,8 @@ export async function startRecording(
   deviceIds: number[],
   sessionId?: string,
   consent?: string | null,
-  forTeam = false
+  forTeam = false,
+  video?: VideoRequest | null
 ): Promise<StartRecordingResponse> {
   return request('/api/audio/start', {
     method: 'POST',
@@ -181,7 +190,8 @@ export async function startRecording(
       device_ids: deviceIds,
       session_id: sessionId ?? null,
       consent: consent ?? null,
-      ...(forTeam ? { for_team: true } : {})
+      ...(forTeam ? { for_team: true } : {}),
+      ...(video && video.kind !== 'off' ? { video } : {})
     })
   });
 }
@@ -1707,4 +1717,119 @@ export async function deleteNarration(narrationId: string): Promise<void> {
 
 export function narrationAudioUrl(narrationId: string): string {
   return connectionState.withToken(`${base()}/api/narrations/${narrationId}/audio`);
+}
+
+// ---- screen video and key frames (routes/video.py, routes/keyframes.py) --------------------------
+
+/** What this computer can record (kinds, encoders, missing packages); a team server records none. */
+export async function getVideoDoctor(): Promise<VideoDoctor> {
+  return request('/api/video/doctor');
+}
+
+/** Linux: the system's dialog chooses (`portal`); a Mac: the displays to choose from. */
+export async function getVideoSources(): Promise<VideoSources> {
+  return request('/api/video/sources');
+}
+
+/** The sources video is recorded from without asking. */
+export async function getRememberedVideo(): Promise<RememberedSource[]> {
+  return request('/api/video/remembered');
+}
+
+/** Forget one kind's remembered source, or all of them. */
+export async function forgetRememberedVideo(kind?: string): Promise<void> {
+  await request(`/api/video/remembered${kind ? `?kind=${encodeURIComponent(kind)}` : ''}`, { method: 'DELETE' });
+}
+
+/** Record the screen from another source (or start video in a recording without it); the audio goes on. */
+export async function switchVideo(
+  sessionId: string,
+  change: { kind?: Exclude<VideoRequest['kind'], 'off'>; source_id?: string } = {}
+): Promise<VideoState> {
+  return request(`/api/audio/video/${sessionId}/switch`, { method: 'POST', body: JSON.stringify(change) });
+}
+
+/** Stop recording the screen; the audio goes on. */
+export async function stopVideo(sessionId: string): Promise<VideoState> {
+  return request(`/api/audio/video/${sessionId}/stop`, { method: 'POST' });
+}
+
+/** One video segment of a meeting, token included (a <video> cannot send headers). */
+export function videoUrl(sessionId: string, segmentId: string): string {
+  return connectionState.withToken(`${base()}/api/video/file/${sessionId}?segment=${encodeURIComponent(segmentId)}`);
+}
+
+/** Delete only the meeting's screen video; the audio and key frames stay. */
+export async function deleteSessionVideo(sessionId: string, reason = ''): Promise<SessionDetail> {
+  const q = reason ? `?reason=${encodeURIComponent(reason)}` : '';
+  return request(`/api/sessions/${sessionId}/video${q}`, { method: 'DELETE' });
+}
+
+/** Put a video file (the call's own recording) beside a meeting. The body is the file itself
+ * (the backend streams it to disk); `offset` left out = placed by its sound. XHR for the upload's
+ * progress. Answers the `video_attach` job's id. */
+export function attachVideo(
+  sessionId: string,
+  file: File,
+  opts: { offset?: number; onProgress?: (fraction: number) => void } = {}
+): Promise<{ job_id: string; message: string }> {
+  const q = new URLSearchParams({ name: file.name });
+  if (opts.offset !== undefined) q.set('offset', String(opts.offset));
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', `${base()}/api/sessions/${sessionId}/video/attach?${q}`);
+    for (const [k, v] of Object.entries(connectionState.headers() as Record<string, string>)) xhr.setRequestHeader(k, v);
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) opts.onProgress?.(e.loaded / e.total);
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) return resolve(JSON.parse(xhr.responseText));
+      let detail = xhr.responseText;
+      try {
+        detail = JSON.parse(detail).detail ?? detail;
+      } catch {
+        /* plain text */
+      }
+      reject(new Error(`${xhr.status}: ${detail}`));
+    };
+    xhr.onerror = () => reject(new Error('The upload failed'));
+    xhr.send(file);
+  });
+}
+
+/** Move a video on the meeting's timeline (seconds where it starts). */
+export async function moveVideo(sessionId: string, segmentId: string, offset: number): Promise<VideoSegment> {
+  return request(`/api/sessions/${sessionId}/video/${segmentId}`, { method: 'PATCH', body: JSON.stringify({ offset }) });
+}
+
+export async function listKeyframes(sessionId: string): Promise<Keyframe[]> {
+  return request(`/api/sessions/${sessionId}/keyframes`);
+}
+
+/** Keep a frame: while recording, without `at`, the frame on screen now; else the video's frame at `at`. */
+export async function addKeyframe(sessionId: string, at?: number, note = ''): Promise<Keyframe> {
+  return request(`/api/sessions/${sessionId}/keyframes`, {
+    method: 'POST',
+    body: JSON.stringify(at === undefined ? { note } : { at, note })
+  });
+}
+
+export async function updateKeyframe(sessionId: string, keyframeId: string, change: KeyframeUpdate): Promise<Keyframe> {
+  return request(`/api/sessions/${sessionId}/keyframes/${keyframeId}`, { method: 'PATCH', body: JSON.stringify(change) });
+}
+
+export async function deleteKeyframe(sessionId: string, keyframeId: string): Promise<void> {
+  await request(`/api/sessions/${sessionId}/keyframes/${keyframeId}`, { method: 'DELETE' });
+}
+
+/** Read and describe all of the meeting's key frames again (a `keyframes` job). */
+export async function recognizeKeyframes(sessionId: string): Promise<{ job_id: string | null }> {
+  return request(`/api/sessions/${sessionId}/keyframes/recognize`, { method: 'POST' });
+}
+
+/** A key frame's picture for an <img>, token included; `image` (its sha) makes a new picture a new URL. */
+export function keyframeImageUrl(sessionId: string, kf: Pick<Keyframe, 'id' | 'image'>): string {
+  const v = kf.image ? `?v=${encodeURIComponent(kf.image.split('.')[0])}` : '';
+  return connectionState.withToken(`${base()}/api/sessions/${sessionId}/keyframes/${kf.id}/image${v}`);
 }

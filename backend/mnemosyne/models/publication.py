@@ -46,6 +46,10 @@ class PublicationSelection(ApiModel):
     # The notes' images to include, by their plain hash (`NotesImage.sha256`): None = all of
     # them, [] = none. A left-out image shows as "[image: caption]". Only with `notes`.
     images: list[str] | None = None
+    # Key frames of the screen video to include as pictures, by `Keyframe.id`: None or [] = none
+    # (docs/plans/2026-12-14-video-recording.md 9.1). Each goes out with its note as the caption,
+    # names and identifiers redacted; never the text read off the screen or its description.
+    keyframes: list[str] | None = None
     # The people to list as attendees; anyone of the meeting not listed here is also taken out
     # of every text, as "Person N".
     attendees: list[str] = Field(default_factory=list)

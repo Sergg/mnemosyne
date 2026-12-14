@@ -2,12 +2,18 @@
 
 import logging
 import os
+import re
 
 import httpx
 
-from .provider import summarize_user_prompt
+from .provider import data_uri, summarize_user_prompt
 
 logger = logging.getLogger(__name__)
+
+# Chat models that take images (GPT-4o, 4.1, 5, the o-series but o1-mini); not the audio,
+# realtime, search or transcription variants.
+_VISION = re.compile(r"^(gpt-4o|gpt-4\.1|gpt-4-turbo|gpt-5|o1(?!-mini)|o3|o4)")
+_NOT_VISION = re.compile(r"audio|realtime|search|transcribe|tts|mini-tts")
 
 
 class OpenAIProvider:
@@ -49,6 +55,28 @@ class OpenAIProvider:
         self, system_prompt: str, user_prompt: str, model: str, think: bool = True
     ) -> str:
         """One chat turn: system + user message, returns the assistant text."""
+        return await self._chat(model, system_prompt, user_prompt)
+
+    async def vision_models(self) -> list[str]:
+        return [
+            m for m in await self.list_models() if _VISION.match(m) and not _NOT_VISION.search(m)
+        ]
+
+    async def complete_vision(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        images: list[bytes],
+        model: str,
+        think: bool = False,
+    ) -> str:
+        """One chat turn with the images as `image_url` data URIs."""
+        content = [{"type": "text", "text": user_prompt}] + [
+            {"type": "image_url", "image_url": {"url": data_uri(i)}} for i in images
+        ]
+        return await self._chat(model, system_prompt, content)
+
+    async def _chat(self, model: str, system_prompt: str, content) -> str:
         async with httpx.AsyncClient(timeout=120) as client:
             resp = await client.post(
                 f"{self.base_url}/chat/completions",
@@ -57,10 +85,7 @@ class OpenAIProvider:
                     "model": model,
                     "messages": [
                         {"role": "system", "content": system_prompt},
-                        {
-                            "role": "user",
-                            "content": user_prompt,
-                        },
+                        {"role": "user", "content": content},
                     ],
                 },
             )

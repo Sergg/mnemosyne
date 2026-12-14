@@ -503,5 +503,23 @@ class RedactingProvider:
         reply = await self.inner.summarize(r.redact(transcript), model, r.redact(system_prompt))
         return r.restore(reply)
 
+    async def vision_models(self) -> list[str]:
+        return await self.inner.vision_models()
+
+    async def complete_vision(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        images: list[bytes],
+        model: str,
+        think: bool = False,
+    ) -> str:
+        """The texts redacted like complete()'s; the picture itself cannot be."""
+        r = Redactor(self._names())
+        reply = await self.inner.complete_vision(
+            r.redact(system_prompt), r.redact(user_prompt), images, model, think=think
+        )
+        return r.restore(reply)
+
     def __getattr__(self, item):
         return getattr(self.inner, item)

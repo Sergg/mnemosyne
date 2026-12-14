@@ -218,6 +218,27 @@ describe('images in the notes', () => {
 		expect(target.querySelector('[href^="javascript"]')).toBeNull();
 		expect(target.querySelector('[src^="mnemosyne"]')).toBeNull();
 	});
+
+	it('shows key frames under "On screen" with their time and caption, and skips unknown ones', async () => {
+		const m: Manifest = {
+			...withImage,
+			notes: null,
+			frames: [
+				{ image: ref.id, at: 75, caption: 'The roadmap slide' },
+				{ image: 'f'.repeat(64), at: 90, caption: 'Not listed' }
+			]
+		};
+		const loadImage = vi.fn(async () => 'blob:frame');
+		mountWith(m, loadImage);
+		const section = target.querySelector<HTMLElement>('[data-testid="frames"]')!;
+		expect(section.textContent).toContain('On screen');
+		expect(section.textContent).toContain('1:15');
+		expect(section.textContent).toContain('The roadmap slide');
+		expect(section.textContent).not.toContain('Not listed');
+		await vi.waitFor(() => expect(section.querySelector('img')).not.toBeNull());
+		expect(section.querySelector('img')!.getAttribute('src')).toBe('blob:frame');
+		expect(loadImage).toHaveBeenCalledWith(ref);
+	});
 });
 
 describe('Viewer', () => {

@@ -5,7 +5,8 @@ import type {
   Level,
   SatelliteRecording,
   SatelliteStartResponse,
-  SatelliteStopResponse
+  SatelliteStopResponse,
+  VideoRequest
 } from "$lib/types/index.js";
 import * as api from "$lib/api/backend.js";
 import {
@@ -243,8 +244,9 @@ class AudioState {
   }
 
   /** `forTeam`: recorded here for the team this computer joined; the meeting moves there once
-   * its work is done (backend services/team_move.py). */
-  async startRecording(sessionId?: string, consent?: string | null, forTeam = false) {
+   * its work is done (backend services/team_move.py). `video`: also record the screen (never in a
+   * browser recording). */
+  async startRecording(sessionId?: string, consent?: string | null, forTeam = false, video?: VideoRequest | null) {
     if (this.selectedDeviceIds.size === 0) {
       this.error = "Select at least one audio device";
       return;
@@ -276,7 +278,7 @@ class AudioState {
           d.id === BROWSER_MIC && got.labels.mic ? { ...d, description: got.labels.mic } : d
         );
       } else {
-        res = await api.startRecording([...this.selectedDeviceIds], sessionId, consent, forTeam);
+        res = await api.startRecording([...this.selectedDeviceIds], sessionId, consent, forTeam, video);
       }
       this.activeSessionId = res.session_id;
       this.clock = res.clock ?? null;

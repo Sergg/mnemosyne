@@ -8,6 +8,8 @@ of summarization/peer.py and transcription/peer.py.
 """
 
 import asyncio
+import base64
+import binascii
 import logging
 import re
 from typing import Any
@@ -34,6 +36,7 @@ class LentProvider(ApiModel):
     provider: str
     models: list[str]
     max_chars: int  # transcript characters one request may carry; 0 = no limit
+    vision: list[str] = []  # the models that take images (POST /api/compute/vision)
 
 
 class LentModels(ApiModel):
@@ -52,6 +55,19 @@ class CompleteResponse(ApiModel):
     text: str
     provider: str
     model: str
+
+
+MAX_IMAGES = 4
+MAX_IMAGE_BYTES = 8 << 20  # one picture, decoded
+
+
+class VisionRequest(ApiModel):
+    provider: str = ""  # blank: this computer's default provider (when lent)
+    model: str = ""  # blank: that provider's first vision model
+    system: str
+    user: str
+    images: list[str]  # base64 WebP, JPEG or PNG
+    think: bool = False
 
 
 class TranscribeStarted(ApiModel):
@@ -106,6 +122,46 @@ async def complete(body: CompleteRequest, request: Request, ctx: AppContext = De
         raise HTTPException(502, f"{provider} failed here: {e or type(e).__name__}") from e
     except Exception as e:  # the built-in model not starting, a provider's own error
         logger.exception("Completion for %s with %s failed", peer.name, body.provider)
+        raise HTTPException(502, f"{body.provider or 'The model'} failed here: {e}") from e
+    return CompleteResponse(text=text, provider=provider, model=model)
+
+
+@router.post("/vision", response_model=CompleteResponse, dependencies=ADMIN)
+async def vision(body: VisionRequest, request: Request, ctx: AppContext = Depends(get_ctx)):
+    """One chat turn with pictures (key frames) with one of this computer's lent providers'
+    vision models."""
+    from ...summarization.provider import vision_of
+
+    peer = _caller(request, ctx)
+    if not body.images or len(body.images) > MAX_IMAGES:
+        raise HTTPException(400, f"Send one to {MAX_IMAGES} images")
+    try:
+        images = [base64.b64decode(i, validate=True) for i in body.images]
+    except (binascii.Error, ValueError) as e:
+        raise HTTPException(400, "Images must be base64") from e
+    if any(not i or len(i) > MAX_IMAGE_BYTES for i in images):
+        raise HTTPException(413, "An image is empty or too large")
+    try:
+        provider = peer_compute.lend_provider(ctx, body.provider)
+        seer = vision_of(ctx.summarizer.local_providers.get(provider))
+        if seer is None:
+            raise ValueError(f"'{provider}' here does not take images")
+        models = await seer.vision_models()
+        model = body.model or (models[0] if models else "")
+        if not model or model not in models:
+            raise ValueError(
+                f"No vision model '{body.model}' here"
+                if body.model
+                else f"'{provider}' here has no vision model"
+            )
+        text = await seer.complete_vision(body.system, body.user, images, model, think=body.think)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    except httpx.HTTPError as e:
+        logger.warning("Vision for %s with %s failed: %s", peer.name, body.provider, e)
+        raise HTTPException(502, f"{body.provider or 'The model'} failed here: {e}") from e
+    except Exception as e:
+        logger.exception("Vision for %s with %s failed", peer.name, body.provider)
         raise HTTPException(502, f"{body.provider or 'The model'} failed here: {e}") from e
     return CompleteResponse(text=text, provider=provider, model=model)
 

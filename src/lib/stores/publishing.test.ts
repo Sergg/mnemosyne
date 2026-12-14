@@ -56,6 +56,7 @@ function defaults(extra: Partial<PublicationDefaults> = {}): PublicationDefaults
 		host_url: '',
 		host_is_ours: false,
 		images: null,
+		keyframes: null,
 		notes_images: [],
 		...extra
 	};

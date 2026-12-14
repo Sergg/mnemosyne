@@ -224,7 +224,8 @@ def _check_meeting(files: _Files, m: MeetingResult) -> None:
     verification = record.get("verification")
     pending = bool(isinstance(verification, dict) and verification.get("pending"))
     _check_parts(files, m, record, manifest, pending)
-    _check_audio(files, m, manifest, pending)
+    left_out = record.get("left_out") or []
+    _check_audio(files, m, manifest, pending, {str(x) for x in left_out if isinstance(x, str)})
     m.erased = [
         Erased(
             name,
@@ -329,12 +330,18 @@ def _check_parts(
 
 
 def _audio_files(files: _Files, folder: str) -> dict[str, str]:
-    """Stored file name (as the manifest keys it) -> path in the export."""
-    prefix = f"{folder}/audio/"
-    return {r.audio_key(n[len(prefix) :]): n for n in files.names if n.startswith(prefix)}
+    """Stored file name (as the manifest keys it) -> path in the export: the audio, and the
+    screen video when the export included it (the manifest's audio map covers both)."""
+    out: dict[str, str] = {}
+    for kind in ("audio", "video"):
+        prefix = f"{folder}/{kind}/"
+        out.update({r.audio_key(n[len(prefix) :]): n for n in files.names if n.startswith(prefix)})
+    return out
 
 
-def _check_audio(files: _Files, m: MeetingResult, manifest: dict, pending: bool) -> None:
+def _check_audio(
+    files: _Files, m: MeetingResult, manifest: dict, pending: bool, left_out: set[str]
+) -> None:
     if not manifest["audio_here"]:
         return
     present = _audio_files(files, m.folder)
@@ -345,6 +352,8 @@ def _check_audio(files: _Files, m: MeetingResult, manifest: dict, pending: bool)
     for d in r.compare_audio(manifest["audio"], manifest["erased"], current):
         if d.kind == "added" and pending:
             m.notes.append(f"audio/{d.name}: {NOT_COVERED}")
+        elif d.kind == "missing" and d.name in left_out:
+            m.notes.append(f"{d.name}: left out of this export (video), not checked")
         elif d.kind == "missing":
             m.problems.append(f"Audio file {d.name} is in the record but not in the export")
         elif d.kind == "differs":

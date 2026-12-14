@@ -746,6 +746,95 @@ if it went away); it answers like `start`. The copilot's notes carry over.
 
 ---
 
+## Video and keyframes
+
+Screen video with a recording and key frames taken from it (docs/plans/2026-12-14-video-recording.md, guide in
+[video.md](video.md)). The recorder is `python -m mnemosyne.screen` (backend/mnemosyne/screen/, `record|pick|doctor`):
+the desktop portal's ScreenCast + `gst-launch pipewiresrc` + ffmpeg on Linux, ffmpeg's avfoundation on a Mac. Video
+never travels in library sync, shares or publications; key frames do (below).
+
+### Recording with video
+
+`POST /api/audio/start` takes `video: {kind: "off"|"window"|"monitor"|"all_monitors", remember?: bool|null (null =
+the `video_remember_source` setting), source_id?: string (a Mac display id), auto?: bool}` (null or `kind: "off"` =
+none). Video starts after the audio; when it cannot (dialog cancelled, no portal, no permission, a dedicated team
+server) the audio goes on and `StartRecordingResponse.video` says why. An automatic recording (`auto: true`)
+records video only from a remembered source, without a dialog. `StartRecordingResponse.video`,
+`ActiveRecording.video` (`GET /api/audio/active`) and the `video_state` event carry a `VideoState`:
+`{state: "starting"|"recording"|"lost"|"failed"|"stopped", reason (plain words), code: "cancelled"|"unsupported"|
+"permission"|"not_remembered"|"disk"|"team"|"window_closed"|"monitor_removed"|"portal_closed"|"encoder"|"",
+label, kind, warning (e.g. little disk space)}`. Stop stops the video with the audio; `restart` records the next
+part from the same source. The `finish` job remuxes each segment into `recordings/<id>/video-<part>-<seg>.mp4`
+(H.264 in MP4, no audio; cut with the silence stop's `keep_seconds`) and seals it with encryption at rest.
+Consent history lines get `video: true`.
+
+| Method | Path | What |
+|---|---|---|
+| POST | `/api/audio/video/{session_id}/switch` | `{kind?, source_id?}` → `VideoState`: the current segment ends, a new one from another source starts (or video starts in a recording without it); the audio goes on |
+| POST | `/api/audio/video/{session_id}/stop` | Stop only the video → `VideoState` |
+| GET | `/api/video/doctor` | `{platform, kinds, encoders (best first: nvenc, vaapi, videotoolbox, software), portal, restore (the portal remembers choices), missing (packages to install), error, team_server}` |
+| GET | `/api/video/sources` | `{portal: true}` on Linux (the system dialog chooses); a Mac: `{portal: false, displays: [{id, name}]}` |
+| GET · DELETE | `/api/video/remembered` (`?kind=` to forget one) | Remembered sources `[{kind, label, at}]`; the restore token never leaves the backend. DELETE is the owner's (`require_owner_channel`) |
+| GET | `/api/video/file/{session_id}?segment=<id>` | The segment's MP4, with range requests; `.enc` files decrypted on the fly; streamed from the recording computer for a meeting synced from it. `404` no such segment or file |
+| DELETE | `/api/sessions/{session_id}/video` | Delete only the video (audio and key frames stay): sealed in the record first like an audio erasure, logged; `404` without video. Event `{type: "session", status: "video_deleted"}` |
+
+### A video file of the meeting: `PUT /api/sessions/{session_id}/video/attach?name=&offset=` · `PATCH …/video/{segment_id}`
+
+The call's own recording (Zoom, Meet, OBS…) put beside the meeting's audio. The request body is the file itself
+(streamed to disk; never a multipart form), at most 20 GB; `name` gives its type (`.mp4 .mkv .webm .mov .m4v
+.avi .3gp`). → `{job_id, message}`: the `video_attach` job places it at `offset` seconds on the meeting's
+timeline, or, without `offset`, where its sound matches the meeting's audio (cross-correlated loudness; a match
+that does not stand out leaves it at 0), copies H.264 or converts anything else to H.264, and stores a segment
+of `kind: "file"` labelled with the file name. Job result `{segment, offset, matched, score}`; history
+`video_attached`; event `{type: "session", status: "video_attached"}`. `400` not a video type, empty or no
+picture; `409` recording or busy, or the audio is on another computer; `403` shared with you or a dedicated
+team server; `507` too little disk. `PATCH {offset}` → `VideoSegment` moves a segment on the timeline (history
+`video_moved`). An imported video file (`POST /api/audio/import`) keeps its picture the same way, as a segment at
+the start of its part, and its recording becomes the sound alone (`<name>.audio.mka`).
+
+`Session.video_segments`: `[{id, part, start, offset (on the meeting's timeline), duration, kind, label, width,
+height, fps, codec, path, size, created_at}]` (`kind`: window, monitor, all_monitors, or file for an attached
+video). The storage report (`GET /api/storage`) has `video_bytes`,
+`keyframes_bytes` and `video_retention_days`.
+
+### Key frames: `GET|POST /api/sessions/{session_id}/keyframes` · `PATCH|DELETE …/keyframes/{id}` · `GET …/{id}/image` · `POST …/recognize`
+
+`Session.keyframes`: `[{id, at, segment_id, note, origin: "manual"|"bookmark"|"suggested"|"accepted", image
+("<sha256>.webp@<w>x<h>"), ocr_text, description, recognized_with, created_at, created_by}]`, in time order.
+Images live in `<data_dir>/keyframes/<session>/` (sealed with encryption at rest), kept when the audio or video
+is deleted, removed with the meeting.
+
+- `POST {at?, note}` → `Keyframe`. Without `at`, while video records: the recorder's newest frame (the Frame
+  button, Ctrl+K "Key frame", the tray's "Key frame", `mnemosyne --keyframe [--note "…"]`); with `at`: cut from
+  the saved video at that moment. `409` when there is no video then.
+- `PATCH {note?, at?, accept?}`: a new caption; a new time (the picture is taken again); `accept: true` turns a
+  suggestion into an `accepted` frame. `DELETE` removes it (and its image when no other frame uses it).
+- `GET …/{id}/image`: the WebP, checked against its sha and magic number; `404` when not on this computer, `423`
+  while locked.
+- `POST …/recognize` → `{job_id}`: read all frames again (OCR and description), the `keyframes` job; `404`
+  without frames.
+
+A meeting shared with you answers `403` to every write. A bookmark made while video records also takes a frame
+(`origin: "bookmark"`, `bookmark_snaps_frame`). Every change publishes `{type: "keyframes", session_id}`.
+
+Jobs: `keyframes` (after `finish` when there are frames, and after each new or changed frame: OCR with rapidocr
+or tesseract when `keyframe_ocr`, a vision model's description when `keyframe_describe` is `auto` and one is
+available; never a cloud model for a `local_only` meeting, OCR text redacted before any cloud provider; the
+summary waits for it at most `keyframes_timeout` seconds and gets `keyframes_prompt_chars` of it; suggestions
+are not read until accepted). `keyframe_suggest` (after `finish`, only with `keyframe_auto_suggest`): ffmpeg
+scene changes at one frame a second, near-duplicates dropped by a picture hash, stored as `suggested` frames, at
+most 30 a meeting; they stay out of the summary until accepted. The summary's `SummaryData.screens` lists
+`[{id, keyframe_id, title, takeaway}]`.
+
+Settings (personal): `video_default` (`off`), `video_remember_source` (true), `video_fps` (10), `video_max_width`
+(0 = 1920 for one source, 3840 for all monitors), `video_quality` (`small|balanced|sharp`), `video_encoder`
+(`auto|nvenc|vaapi|software|videotoolbox`), `video_cursor` (true), `video_retention_days` (0 = as long as the
+audio), `keyframe_ocr` (true), `keyframe_describe` (`auto|off`), `vision_model` (`<provider>/<model>`, "" = the
+first vision model of the summary's provider), `keyframe_auto_suggest` (false), `bookmark_snaps_frame` (true),
+`keyframes_timeout` (300), `keyframes_prompt_chars` (8000), `obsidian_export_video` (false; the copy carries
+its part's audio), `obsidian_export_keyframes` (true), `backup_include_video` (false). Team-wide: `allow_video`
+(true: a hosting computer takes members' videos when a meeting moves there).
+
 ## Backups
 
 ### `GET /api/backup` · `POST /api/backup` · `POST /api/backup/restore`
@@ -1184,7 +1273,9 @@ A curated, encrypted copy of a meeting (services/publishing.py, format in
 services/publication_format.py). A `PublicationSelection` says what it shows: `title`, the
 booleans `summary decisions questions action_items chapters topics notes`, `images` (with `notes`: the plain
 hashes of the notes' images to include; `null` = all, `[]` = none; a left-out image reads `[image: caption]`),
-`attendees` (names to
+`keyframes` (ids of
+key frames to include as pictures; `null` or `[]` = none; only frames that count; the caption is the frame's
+note, redacted like everything else, never the text read off the screen or the description), `attendees` (names to
 list; everyone else of the meeting becomes "Person N" everywhere), `names`
 (`as_is|first|hidden`), `hide_identifiers` (also hides e-mail addresses and phone numbers), `quotes` (`{start, end, part?, with_clip}`: joined-
 timeline seconds, or seconds into `part`; the transcript lines whose middle is inside), `where`
@@ -1201,7 +1292,10 @@ link to this computer) and `local_url` (the base such a link uses; `""` for `thi
 127.0.0.1 works), and `notes_images`: `[{sha256, caption, width, height, size}]`, the notes' images in order,
 each once, for the dialog's list. `POST …/preview` returns the unsealed manifest, a quote's clip as
 `{preview_url, seconds, mime}` (`/api/audio/file/{id}#t=start,end`) and `images` as `[{id, width, height, mime,
-preview_url}]` (`/api/sessions/{id}/notes/media/{id}`; the sealed `ImageRef` fields are not there). `PUT` starts a `publish` job
+preview_url}]` (`/api/sessions/{id}/notes/media/{id}`, or `/api/sessions/{id}/keyframes/{kid}/image` for a key frame's;
+the sealed `ImageRef` fields are not there) and, with key frames chosen, `frames`. Chosen key frames go into the
+manifest as sealed images (in `images`, like the notes') and the additive `frames: [{image, at, caption}]` (`image` =
+the `ImageRef.id`; absent without key frames, FORMAT stays 1; an older viewer does not show them). `PUT` starts a `publish` job
 (`result.publication`); an update keeps the id, key and link and bumps `version`. `DELETE`
 unpublishes (`404` when not published). `Publication.url` (link with the key in the fragment) is
 `null` for anyone but the owner or an admin; `behind` is true when publishing again would show
@@ -2004,7 +2098,7 @@ under pairing above.
 | GET | `/api/sessions/{id}/share-status` | `ShareStatus` for a meeting shared with you: `owner {person, name}`, `waiting {comments, ticks, notes}` (what has not reached the owner's computer yet) and `rejected [{kind: comment\|item_flag\|notes, reason, excerpt (first 80 characters), at}]`. `404` for any other meeting. Admin / the desktop |
 | GET | `/api/share/hello` | Who this is and the sharing protocol version. A contact's CONTACT token |
 | GET | `/api/share/changes?since=&limit=` | Signed `SharedMeeting`s changed for the calling contact, plus tombstones. A contact |
-| GET | `/api/share/media/{session_id}/{sha}` | The raw WebP or JPEG bytes of an image a shared meeting's notes show (`Cache-Control: private, max-age=31536000, immutable`). A contact whose live share of that meeting includes the notes; `404` for anything else (no share, revoked, notes not shared, an image the notes do not show, bytes missing), whether or not it exists; `423` while locked |
+| GET | `/api/share/media/{session_id}/{sha}` | The raw WebP or JPEG bytes of an image a shared meeting's notes show, or of one of its shared key frames (`Cache-Control: private, max-age=31536000, immutable`). A contact whose live share of that meeting includes the notes (for the notes' images) or the key frames (`frames`, for theirs); `404` for anything else (no share, revoked, part not shared, an image the notes do not show, a suggestion never accepted, bytes missing), whether or not it exists; `423` while locked |
 | POST | `/api/share/card` | The contact's newer signed card (its machines changed). A contact |
 | POST | `/api/share/poke` | The contact has news: pull from it now, in the background. A contact |
 | POST | `/api/share/contributions` | `ContributionBatch`: signed comments, ticks and notes frames, checked at the hub (`413` over 200 records or 2 MB). A contact |
@@ -2022,6 +2116,14 @@ the notes show: `[{sha256, ext, width, height, size}]`, description only; the re
 `/api/share/media/…` after the meeting, like the meeting itself, and stores it through the same checks
 (hash, type, caps). A recipient cannot add images to a meeting shared with you (`PUT …/notes/media/…`
 answers `409`); the editor offers no image there.
+
+Key frames are their own part, `ShareParts.frames` (default off; the video itself is never shared).
+With it on, `SharedMeeting.frames` lists `[{id, at, note, description, screen_text, sha256, ext, width,
+height}]` (frames that count: a suggestion only once accepted; "hide identifiers" covers their texts) and
+the summary keeps its `screens` items for those frames; without it both are empty. The recipient stores
+them as its copy's `keyframes` (replaced whole on each pull), fetches each image from
+`/api/share/media/…` (sha and type checked, at most 8 MB) and removes images no frame shows any more.
+The copy's key frames are read only: `POST|PATCH|DELETE …/keyframes` answer `403`.
 
 A CONTACT token reaches only `/api/share/`; the admin token is refused there (`403`). In demo
 mode (`MNEMOSYNE_DEMO=1`) a contact "Ada Lovelace" and one meeting she shared, "Shared: Waku

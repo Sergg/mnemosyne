@@ -138,6 +138,10 @@ class SessionService:
             notes_media.remove_folder(self.notes_media_dir, session_id)
         except ValueError:  # not a usable folder name: nothing of ours is there
             pass
+        try:  # and the key frames of its video (services/keyframes.py)
+            notes_media.remove_folder(self.notes_media_dir.parent / "keyframes", session_id)
+        except ValueError:
+            pass
         logger.info("Deleted session %s", session_id)
         if self.bus is not None:
             self.bus.publish({"type": "session", "session_id": session_id, "status": "deleted"})

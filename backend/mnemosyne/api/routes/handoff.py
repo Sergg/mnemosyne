@@ -35,6 +35,9 @@ written first (`sync_state.take_document`, as library sync's fast-forward writes
 here, a new version, the notes document adopted), owned by the sender's user whatever it says,
 its publications and contact shares left behind; then flagged phrases, invitee shares and task
 links follow as after a transcription and summary.
+Key frames come as `keyframe:<sha>` parts (checked like images), the screen video as one
+`video:<segment id>` part per segment the document lists (an MP4; stored as this meeting's
+`video-<part>-<n>.mp4`, sealed by the finish job; refused with 409 while `allow_video` is off).
 Images are checked (hash, WebP/JPEG by magic number, size) before anything is stored. Refused:
 `transcribed` on a REPLACE, from a paired computer of the owner (a DESKTOP device), and without a
 `consent` event in the document's history while this computer requires consent.
@@ -101,6 +104,8 @@ MAX_META_BYTES = 64 * 1024 * 1024
 MAX_FILES = 64
 MAX_MEDIA = 1000  # image parts of a v2 hand-off (the meeting's 50 MB cap applies too)
 MEDIA_PREFIX = "media:"
+KEYFRAME_PREFIX = "keyframe:"
+VIDEO_PREFIX = "video:"
 _ID = re.compile(r"^[A-Za-z0-9_-]{1,100}$")
 # Kinds of events after which a meeting's audio may no longer be replaced.
 _TRANSCRIBED = {
@@ -410,17 +415,54 @@ def _check_finished(ctx: AppContext, meta: HandoffMeta, device_id, member_app: b
         )
 
 
-async def _media_parts(form, meta: HandoffMeta) -> dict[str, bytes]:
+async def _media_parts(
+    ctx: AppContext, form, meta: HandoffMeta
+) -> tuple[dict[str, bytes], dict[str, bytes], dict[str, UploadFile]]:
     """The images of a v2 hand-off, sha -> bytes, each checked before anything is stored: a row
     of the document names it, its hash is its name, its type (by magic number) is the row's
-    WebP or JPEG, its size within the cap. Any other file part that is not a source: 400."""
-    from ...services import notes_media
+    WebP or JPEG, its size within the cap. Then the key frames' images (sha -> bytes, named by a
+    key frame of the document, checked the same way) and the screen video's files (segment id
+    -> upload, named by a segment of the document; 409 while this computer takes no video). Any
+    other file part that is not a source: 400."""
+    from ...models.session import keyframe_sha
+    from ...services import keyframes, notes_media
 
     rows = {m.sha256: m for m in (meta.session.media if meta.session else None) or []}
+    frame_shas = {keyframe_sha(k) for k in (meta.session.keyframes if meta.session else None) or []}
+    segment_ids = {v.id for v in (meta.session.video_segments if meta.session else None) or []}
     audio = {s.file for s in meta.sources}
     out: dict[str, bytes] = {}
+    frames: dict[str, bytes] = {}
+    videos: dict[str, UploadFile] = {}
     for name, value in form.multi_items():
         if name == "meta" or name in audio:
+            continue
+        if name.startswith(KEYFRAME_PREFIX):
+            sha = name.removeprefix(KEYFRAME_PREFIX)
+            if sha not in frame_shas or not isinstance(value, UploadFile) or sha in frames:
+                raise HTTPException(status_code=400, detail=f"Unexpected part {name[:80]!r}")
+            data = await value.read(keyframes.MAX_BYTES + 1)
+            if len(data) > keyframes.MAX_BYTES:
+                raise HTTPException(status_code=413, detail="A key frame is too large")
+            if hashlib.sha256(data).hexdigest() != sha or notes_media.sniff(data) is None:
+                raise HTTPException(status_code=400, detail="A key frame does not match its hash")
+            frames[sha] = data
+            continue
+        if name.startswith(VIDEO_PREFIX):
+            seg = name.removeprefix(VIDEO_PREFIX)
+            if seg not in segment_ids or not isinstance(value, UploadFile) or seg in videos:
+                raise HTTPException(status_code=400, detail=f"Unexpected part {name[:80]!r}")
+            if not ctx.settings.allow_video:
+                raise HTTPException(
+                    status_code=409,
+                    detail="This team does not take screen video: delete the meeting's video "
+                    "to move it",
+                )
+            head = await value.read(12)
+            await value.seek(0)
+            if head[4:8] != b"ftyp":
+                raise HTTPException(status_code=400, detail="A video part is not an MP4")
+            videos[seg] = value
             continue
         sha = name.removeprefix(MEDIA_PREFIX)
         listed = name.startswith(MEDIA_PREFIX) and sha in rows
@@ -437,10 +479,44 @@ async def _media_parts(form, meta: HandoffMeta) -> dict[str, bytes]:
         if kind is None or kind != rows[sha].ext:
             raise HTTPException(status_code=400, detail="Only WebP and JPEG images are taken")
         out[sha] = data
+    return out, frames, videos
+
+
+def _write_videos(
+    sid: str, meta: HandoffMeta, out_dir: Path, videos: dict[str, UploadFile]
+) -> list:
+    """The screen video of a v2 hand-off written into the meeting's folder, one
+    `video-<part>-<n>.mp4` per segment that came with its file (parts numbered as `_parts`
+    numbers the audio's), and the segments to store. Blocking."""
+    order = sorted({s.part for s in meta.sources})
+    out = []
+    for v in (meta.session.video_segments if meta.session else None) or []:
+        upload = videos.get(v.id)
+        if upload is None:
+            continue
+        part = order.index(v.part) if v.part in order else v.part
+        n = 0
+        while (out_dir / f"video-{part}-{n}.mp4").exists():
+            n += 1
+        dest = out_dir / f"video-{part}-{n}.mp4"
+        upload.file.seek(0)
+        with open(dest, "wb") as f:
+            shutil.copyfileobj(upload.file, f, 1024 * 1024)
+        out.append(
+            v.model_copy(update={"part": part, "path": str(dest), "size": dest.stat().st_size})
+        )
     return out
 
 
-def _take_document(ctx: AppContext, sid: str, meta: HandoffMeta, sender: str, images) -> None:
+def _take_document(
+    ctx: AppContext,
+    sid: str,
+    meta: HandoffMeta,
+    sender: str,
+    images,
+    frames: dict[str, bytes] | None = None,
+    video: list | None = None,
+) -> None:
     """Write the meeting a member's app finished into the meeting `sid` made for it here, as
     library sync takes a document (`take_document`): origin here, owner the one this meeting was
     made for, no version vector of the sender's, a new version of ours. The sender's publications
@@ -475,6 +551,15 @@ def _take_document(ctx: AppContext, sid: str, meta: HandoffMeta, sender: str, im
             notes_media.store(ctx, sid, sha, data, by=by)
         except notes_media.MediaError as e:  # the meeting's cap: the row stays, without bytes
             logger.warning("Session %s: image %s not kept: %s", sid, sha[:12], e)
+    from ...services import keyframes
+
+    for sha, data in (frames or {}).items():
+        try:
+            keyframes.store_image(ctx, sid, data)
+        except keyframes.KeyframeError as e:
+            logger.warning("Session %s: key frame %s not kept: %s", sid, sha[:12], e)
+    if video:  # the document's segments carry no path; these are the files that came here
+        ctx.repo.set_video_segments(sid, video)
 
 
 def _after_finished(ctx: AppContext, sid: str) -> None:
@@ -492,7 +577,9 @@ def _after_finished(ctx: AppContext, sid: str) -> None:
 
 
 async def _take(ctx, form, meta: HandoffMeta, device_id, sender, key, store) -> HandoffResult:
-    images = await _media_parts(form, meta) if meta.transcribed else {}
+    images, frames, videos = (
+        await _media_parts(ctx, form, meta) if meta.transcribed else ({}, {}, {})
+    )
     uploads: dict[str, tuple[UploadFile, str]] = {}
     total = 0
     for s in meta.sources:
@@ -545,11 +632,13 @@ async def _take(ctx, form, meta: HandoffMeta, device_id, sender, key, store) -> 
             ctx.sessions.delete_session(sid)
         raise HTTPException(status_code=400, detail=f"Could not read the audio: {e}") from e
     if meta.transcribed:
+        video: list = []
         try:
-            _take_document(ctx, sid, meta, sender, images)
+            video = await asyncio.to_thread(_write_videos, sid, meta, out_dir, videos)
+            _take_document(ctx, sid, meta, sender, images, frames, video)
         except Exception as e:
             logger.exception("Session %s: the handed-over meeting could not be written", sid)
-            for dest in paths.values():
+            for dest in [*paths.values(), *(Path(v.path) for v in video)]:
                 dest.unlink(missing_ok=True)
             with shared_notes.unrestricted():
                 ctx.sessions.delete_session(sid)
@@ -593,7 +682,11 @@ async def _take(ctx, form, meta: HandoffMeta, device_id, sender, key, store) -> 
         write_manifest(rec, {})
     if recordings:
         ctx.sessions.set_status(sid, SessionStatus.ENCODING)
-    else:  # a finished meeting without audio: nothing to save
+    else:  # a finished meeting without audio: nothing to save (its video sealed here)
+        if meta.transcribed and videos:
+            from ...services.encryption import seal_session_media
+
+            await asyncio.to_thread(seal_session_media, ctx, sid)
         ctx.sessions.set_status(sid, _done_status(ctx, sid))
     if meta.transcribed:
         _after_finished(ctx, sid)

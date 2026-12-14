@@ -3,6 +3,7 @@
 	import { getHistory, recoverSession } from '$lib/api/backend.js';
 	import { audioReason } from '$lib/app/access.js';
 	import { groupHistory } from '$lib/app/historyGroups.js';
+	import { kindLabel } from '$lib/video/timeline.js';
 	import { devicesState } from '$lib/stores/devices.svelte.js';
 	import { sessionState } from '$lib/stores/session.svelte.js';
 	import { jobsState } from '$lib/stores/jobs.svelte.js';
@@ -108,6 +109,13 @@
 		in_person: 'Everyone in the room was told about the recording',
 		one_party: 'Recorded with one-party consent'
 	};
+	const VIDEO_LOST: Record<string, string> = {
+		window_closed: 'the window was closed',
+		monitor_removed: 'the monitor went away',
+		portal_closed: 'screen sharing was stopped from the desktop',
+		encoder: 'the video encoder stopped',
+		disk: 'the disk was nearly full'
+	};
 	const ACCESS: Record<string, string> = { viewed: 'Opened', played: 'Listened to', exported: 'Exported' };
 
 	const COMMENT_ON: Record<string, string> = {
@@ -209,6 +217,38 @@
 			}
 			case 'hubspot_failed':
 				return `HubSpot${d.auto ? ' (after the summary)' : ''}: ${d.error}`;
+			case 'video_started': {
+				const size = d.size && d.size !== '0x0' ? `, ${String(d.size).replace('x', '×')}` : '';
+				return `Video of ${p} started: ${d.source || kindLabel(String(d.source_kind ?? ''))}${size}${d.encoder ? `, ${d.encoder}` : ''}`;
+			}
+			case 'video_failed':
+				return `Video of ${p} did not start${d.reason ? `: ${d.reason}` : ''}; the audio was recorded`;
+			case 'video_source_lost':
+				return `Video of ${p} stopped: ${VIDEO_LOST[d.why as string] ?? 'its source went away'}; the audio went on`;
+			case 'video_stopped': {
+				const dropped = (d.dropped as number) > 0 ? `, ${d.dropped} dropped` : '';
+				return `Video of ${p} stopped (${d.frames} frames${dropped})`;
+			}
+			case 'video_stopped_by_hand':
+				return `Video of ${p} stopped by hand; the audio went on`;
+			case 'video_switched':
+				return `Video source of ${p} changed (${kindLabel(String(d.source_kind ?? ''))})`;
+			case 'video_saved': {
+				const n = (d.segments as number) ?? 1;
+				return `Saved the video of ${p}${len} (${n} segment${n === 1 ? '' : 's'})`;
+			}
+			case 'video_save_failed':
+				return `Saving the video of ${p} failed: ${d.error}`;
+			case 'video_recovered': {
+				const n = (d.segments as number) ?? 1;
+				return `Recovered the video of ${p} (${n} segment${n === 1 ? '' : 's'})`;
+			}
+			case 'video_attached':
+				return `Attached the video “${d.file}” at ${dur(d.offset as number)}${d.matched ? ' (matched by its sound)' : ''}`;
+			case 'video_moved':
+				return `Moved a video to ${dur(d.offset as number)}`;
+			case 'video_deleted':
+				return `Video deleted${d.reason === 'retention' ? ' by the retention rule' : ''}; the audio was kept`;
 			case 'audio_deleted':
 				return `Audio deleted${d.reason === 'retention' ? ' by the retention rule' : ''}`;
 			case 'task_done':
@@ -315,7 +355,7 @@
 	}
 	const rows = $derived(history ? groupHistory(history.events) : []);
 	const bad = (kind: string) =>
-		['save_failed', 'interrupted', 'recover_failed', 'capture_problem', 'transcribe_failed', 'summarize_failed', 'hubspot_failed'].includes(kind);
+		['save_failed', 'interrupted', 'recover_failed', 'capture_problem', 'transcribe_failed', 'summarize_failed', 'hubspot_failed', 'video_failed', 'video_source_lost', 'video_save_failed'].includes(kind);
 
 	const fileLine = (f: HistoryFile) =>
 		[f.source, f.device_name, f.name].filter(Boolean).join(' · ');

@@ -33,6 +33,7 @@ from .routes.handoff import router as handoff_router
 from .routes.history import router as history_router
 from .routes.integrations import router as integrations_router
 from .routes.jobs import router as jobs_router
+from .routes.keyframes import router as keyframes_router
 from .routes.live_flags import edits_router as live_edits_router
 from .routes.live_flags import router as live_flags_router
 from .routes.local_model import router as local_model_router
@@ -65,6 +66,8 @@ from .routes.team import router as team_router
 from .routes.team_member import router as team_member_router
 from .routes.topics import router as topics_router
 from .routes.users import router as users_router
+from .routes.video import router as video_router
+from .routes.video import session_router as video_session_router
 from .routes.voices import router as voices_router
 from .websocket import router as ws_router
 
@@ -126,6 +129,9 @@ def create_app(settings: Settings | None = None, keystore=None) -> FastAPI:
     app.include_router(speakers_router)
     app.include_router(segments_router)
     app.include_router(bookmarks_router)
+    app.include_router(keyframes_router)
+    app.include_router(video_router)
+    app.include_router(video_session_router)
     app.include_router(comments_router)
     app.include_router(live_flags_router)
     app.include_router(live_edits_router)

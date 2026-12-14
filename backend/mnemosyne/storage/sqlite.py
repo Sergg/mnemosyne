@@ -30,12 +30,14 @@ from ..models.session import (
     Bookmark,
     CopilotNotes,
     ExternalNotes,
+    Keyframe,
     NotesItem,
     Recording,
     Session,
     SessionStatus,
     SessionSummary,
     SummaryData,
+    VideoSegment,
 )
 from ..models.shared_meeting import SharedMeeting
 from ..models.speaker import PYANNOTE_SPACE, SpeakerProfile
@@ -780,6 +782,33 @@ def _notes_items(raw: str | None) -> list[NotesItem]:
     return out
 
 
+def _json_models(raw: str | None, model):
+    """A JSON list column of models read back; an unreadable entry is skipped."""
+    try:
+        data = json.loads(raw or "[]")
+    except ValueError:
+        return []
+    out = []
+    for d in data if isinstance(data, list) else []:
+        try:
+            out.append(model.model_validate(d))
+        except ValueError:
+            continue
+    return out
+
+
+def _video_segments(raw: str | None) -> list[VideoSegment]:
+    return sorted(_json_models(raw, VideoSegment), key=lambda v: v.offset)
+
+
+def _keyframes(raw: str | None) -> list[Keyframe]:
+    return sorted(_json_models(raw, Keyframe), key=lambda k: k.at)
+
+
+def _dump_models(items) -> str:
+    return json.dumps([i.model_dump(mode="json") for i in items])
+
+
 def _local_naive(dt: datetime) -> datetime:
     """Local meetings store naive local times; a timezone-aware one (shared in) becomes the same."""
     return dt.astimezone().replace(tzinfo=None) if dt.tzinfo is not None else dt
@@ -956,6 +985,13 @@ class SessionRepository(VoiceRows):
             self._conn.execute(
                 "ALTER TABLE sessions ADD COLUMN notes_items TEXT NOT NULL DEFAULT '[]'"
             )
+        # Screen video segments and key frames (docs/plans/2026-12-14-video-recording.md): JSON
+        # lists of VideoSegment / Keyframe, written only through their own methods below.
+        for col in ("video_segments", "keyframes"):
+            if col not in cols:
+                self._conn.execute(
+                    f"ALTER TABLE sessions ADD COLUMN {col} TEXT NOT NULL DEFAULT '[]'"
+                )
         # Who may read a meeting beyond its owner: team-mode shares and live peer shares, as
         # (session_id, user_id). A contact reads as the Principal "p:" + person[:16].
         # Recreated on every open: the definition may change. The read rule itself (`_sees`)
@@ -1194,7 +1230,22 @@ class SessionRepository(VoiceRows):
                 " AND session_id IN (SELECT id FROM sessions WHERE origin = '')",
                 (target, n + 1, n, prefix),
             ).rowcount
-        return a + b
+            c = 0  # the screen video's segments of meetings recorded here
+            for row in self._conn.execute(
+                "SELECT id, video_segments FROM sessions WHERE origin = ''"
+                " AND video_segments LIKE ?",
+                (f"%{prefix}%",),
+            ).fetchall():
+                segments = _video_segments(row["video_segments"])
+                for v in segments:
+                    if v.path.startswith(prefix):
+                        v.path = target + v.path[n:]
+                        c += 1
+                self._conn.execute(
+                    "UPDATE sessions SET video_segments=? WHERE id=?",
+                    (_dump_models(segments), row["id"]),
+                )
+        return a + b + c
 
     def snapshot(self, dest: Path) -> None:
         """A consistent copy of the database file, as stored (encrypted when it is): the WAL is
@@ -1438,6 +1489,8 @@ class SessionRepository(VoiceRows):
             origin=row["origin"],
             shared_from=row["shared_from"],
             notes_items=_notes_items(row["notes_items"]),
+            video_segments=_video_segments(row["video_segments"]),
+            keyframes=_keyframes(row["keyframes"]),
             assets=[_asset(r) for r in asset_rows],
             external_notes=[
                 ExternalNotes(
@@ -1672,7 +1725,92 @@ class SessionRepository(VoiceRows):
             if cur.rowcount == 0:
                 return False
             self._conn.execute("DELETE FROM recordings WHERE session_id=?", (session_id,))
+            self._conn.execute(  # the video was in the same folder
+                "UPDATE sessions SET video_segments='[]' WHERE id=?", (session_id,)
+            )
             self._touch(session_id)
+        return True
+
+    # ---- screen video and key frames (audio/video.py, services/keyframes.py) ----
+
+    def video_segments(self, session_id: str) -> list[VideoSegment]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT video_segments FROM sessions WHERE id=?", (session_id,)
+            ).fetchone()
+        return [] if row is None else _video_segments(row["video_segments"])
+
+    def set_video_segments(
+        self, session_id: str, segments: list[VideoSegment], *, quiet: bool = False
+    ) -> bool:
+        """Store a meeting's video segments. `quiet`: a path-only rewrite (encryption), not a new
+        version of the meeting. False for an unknown meeting."""
+        self._check_write(session_id)
+        segments = sorted(segments, key=lambda v: v.offset)
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "UPDATE sessions SET video_segments=? WHERE id=?",
+                (_dump_models(segments), session_id),
+            )
+            if cur.rowcount and not quiet:
+                self._touch(session_id)
+        return cur.rowcount > 0
+
+    def add_video_segments(self, session_id: str, segments: list[VideoSegment]) -> None:
+        if not segments:
+            return
+        with self._lock:
+            have = self.video_segments(session_id)
+            known = {v.id for v in segments}
+            self.set_video_segments(
+                session_id, [v for v in have if v.id not in known] + list(segments)
+            )
+
+    def keyframes(self, session_id: str) -> list[Keyframe]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT keyframes FROM sessions WHERE id=?", (session_id,)
+            ).fetchone()
+        return [] if row is None else _keyframes(row["keyframes"])
+
+    def set_keyframes(self, session_id: str, keyframes: list[Keyframe]) -> bool:
+        """Store a meeting's key frames: a new version of the meeting (records, library sync)."""
+        self._check_write(session_id)
+        keyframes = sorted(keyframes, key=lambda k: k.at)
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "UPDATE sessions SET keyframes=? WHERE id=?",
+                (_dump_models(keyframes), session_id),
+            )
+            if cur.rowcount:
+                self._touch(session_id)
+        return cur.rowcount > 0
+
+    def add_keyframe(self, session_id: str, keyframe: Keyframe) -> Keyframe:
+        with self._lock:
+            have = [k for k in self.keyframes(session_id) if k.id != keyframe.id]
+            if not self.set_keyframes(session_id, [*have, keyframe]):
+                raise KeyError(session_id)
+        return keyframe
+
+    def update_keyframe(self, session_id: str, keyframe_id: str, **fields) -> Keyframe | None:
+        """Change fields of one key frame; None when it is not there."""
+        with self._lock:
+            have = self.keyframes(session_id)
+            found = next((k for k in have if k.id == keyframe_id), None)
+            if found is None:
+                return None
+            changed = found.model_copy(update=fields)
+            self.set_keyframes(session_id, [changed if k.id == keyframe_id else k for k in have])
+        return changed
+
+    def delete_keyframe(self, session_id: str, keyframe_id: str) -> bool:
+        with self._lock:
+            have = self.keyframes(session_id)
+            kept = [k for k in have if k.id != keyframe_id]
+            if len(kept) == len(have):
+                return False
+            self.set_keyframes(session_id, kept)
         return True
 
     # ---- other assistants' notes ---------------------------------------
@@ -4034,6 +4172,12 @@ class SessionRepository(VoiceRows):
                     for t in sm.transcript
                 ],
             )
+            # Key frames (with `parts.frames`): replaced whole too; their images are fetched
+            # afterwards (services/share_pull.py `fetch_media`).
+            self._conn.execute(
+                "UPDATE sessions SET keyframes=? WHERE id=?",
+                (_dump_models([f.as_keyframe() for f in sm.frames]), sid),
+            )
             self._conn.execute("DELETE FROM comments WHERE session_id=?", (sid,))
             self._conn.executemany(
                 "INSERT OR REPLACE INTO comments (id, session_id, parent_id, target, target_id,"
@@ -5492,6 +5636,20 @@ class SessionRepository(VoiceRows):
             self.store_synced_publications(sid, s.publications)
             self._store_synced_peer_shares(sid, s.peer_shares)
             self._store_synced_media(sid, s.media)
+            # Key frames as they came (None: an older peer, ours stay). The video segments are
+            # the origin's: a meeting recorded here keeps its own (paths are ours); another
+            # machine's are stored without a path (the video stays there).
+            if s.keyframes is not None:
+                self._conn.execute(
+                    "UPDATE sessions SET keyframes=? WHERE id=?",
+                    (_dump_models(sorted(s.keyframes, key=lambda k: k.at)), sid),
+                )
+            if s.video_segments is not None and not here:
+                segments = [v.model_copy(update={"path": ""}) for v in s.video_segments]
+                self._conn.execute(
+                    "UPDATE sessions SET video_segments=? WHERE id=?",
+                    (_dump_models(sorted(segments, key=lambda v: v.offset)), sid),
+                )
             have = {
                 r["uid"]
                 for r in self._conn.execute(

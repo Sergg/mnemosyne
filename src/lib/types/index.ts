@@ -13,6 +13,18 @@ export type StopRecordingResponse = Omit<S['StopRecordingResponse'], 'session'> 
 export type RecordingStatus = S['RecordingStatus'];
 export type ActiveRecording = S['ActiveRecording'];
 export type KeepRecordingResponse = S['KeepRecordingResponse'];
+// Screen video and key frames (backend audio/video.py, services/keyframes.py)
+export type VideoRequest = S['VideoRequest'];
+export type VideoKind = VideoRequest['kind'];
+export type VideoState = S['VideoState'];
+export type VideoSegment = S['VideoSegment'];
+export type VideoDoctor = S['VideoDoctor'];
+export type VideoSources = S['VideoSources'];
+export type VideoDisplay = S['VideoDisplay'];
+export type RememberedSource = S['RememberedSource'];
+export type Keyframe = S['Keyframe'];
+export type KeyframeUpdate = S['KeyframeUpdate'];
+export type ScreenItem = S['ScreenItem-Output'];
 export type Bookmark = S['Bookmark'];
 export type LiveFlag = S['LiveFlag'];
 export type LiveEdit = S['LiveEdit'];
@@ -205,7 +217,7 @@ export type BackendEvent =
   | {
       type: 'session';
       session_id: string;
-      status: SessionStatus | 'deleted' | 'audio_deleted';
+      status: SessionStatus | 'deleted' | 'audio_deleted' | 'video_deleted' | 'video_attached';
       // Set when the summary changed in the background (edits read back from the notes or the vault).
       changed?: 'summary';
     }
@@ -229,6 +241,9 @@ export type BackendEvent =
   | ({ type: 'meeting_type_suggestion' } & TypeSuggestion) // "This looks like a 1:1" (backend services/type_suggest.py)
   | { type: 'levels'; session_id: string; levels: Record<string, Level> }
   | { type: 'bookmarks'; session_id: string } // a meeting's bookmarks changed
+  | { type: 'keyframes'; session_id: string } // a meeting's key frames changed (added, read, described, deleted)
+  // The screen video of a recording started, stopped, lost its source or failed (backend audio/video.py).
+  | ({ type: 'video_state'; session_id: string } & VideoState)
   | { type: 'comments'; session_id: string; mentions: string[] } // a meeting's comments changed; mentions: user ids newly @named
   | { type: 'assets'; session_id: string } // a meeting's resources changed
   | { type: 'notes'; session_id: string } // a meeting's live notes were folded into Session.notes

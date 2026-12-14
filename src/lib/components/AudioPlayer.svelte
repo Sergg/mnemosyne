@@ -38,6 +38,13 @@
 		}
 	});
 
+	// Followers (the screen video) work on the meeting's timeline: one recording's own file starts
+	// at its part's offset.
+	$effect(() => {
+		const r = (session?.recordings ?? []).find((x) => x.id === sourceId);
+		playerState.offset = sourceId === 'mixed' ? 0 : (r?.offset ?? 0);
+	});
+
 	// "Available" means the meeting has audio; the element itself is created lazily.
 	$effect(() => {
 		playerState.available = !!src;
@@ -104,6 +111,7 @@
 				onplay={() => (playerState.playing = true)}
 				onpause={() => (playerState.playing = false)}
 				ontimeupdate={() => playerState.timeUpdate(el?.currentTime ?? 0)}
+				onratechange={() => (playerState.rate = el?.playbackRate ?? 1)}
 				onloadedmetadata={() => {
 					playerState.duration = el?.duration ?? 0;
 					playerState.ready();

@@ -19,6 +19,7 @@ from ..models.session import (
     ClientFact,
     ClientFactKind,
     ResourceMention,
+    ScreenItem,
     SectionEntry,
     SummaryData,
     SummarySection,
@@ -138,6 +139,51 @@ def sections_instructions(sections: list[TypeSection] | None) -> str:
     )
 
 
+SCREENS_FORMAT = """\
+Also include the key "screens" in the JSON object: the frames above that mattered, in time order:
+  "screens": [{"frame": "<the frame id, exactly as in (frame ...)>",
+               "title": "<what it showed, 2 to 8 words>",
+               "takeaway": "<one sentence: what follows from it for the meeting>"}]
+Only frame ids from the list; leave out frames that added nothing. "screens" may be empty.
+When merging parts, keep every distinct frame once.
+"""
+
+KEYFRAME_TEXT_CHARS = 600  # of each frame's recognized text
+
+
+def keyframe_line(at: float, frame_id: str, note: str, description: str, text: str) -> str:
+    """`[mm:ss] (frame <id>) note — description — text` (empty parts left out)."""
+    text = " ".join((text or "").split())
+    if len(text) > KEYFRAME_TEXT_CHARS:
+        text = text[:KEYFRAME_TEXT_CHARS].rstrip() + "…"
+    parts = [" ".join(p.split()) for p in (note, description) if p and p.strip()]
+    if text:
+        parts.append(f"text: {text}")
+    return f"[{mmss(at)}] (frame {frame_id})" + (f" {' — '.join(parts)}" if parts else "")
+
+
+def keyframe_block(lines: list[str], max_chars: int) -> str:
+    """The "What was shown on screen" instructions for these frame lines, the lines cut to
+    `max_chars` in all (a line that does not fit is left out, with the rest), and how to
+    answer with "screens". Empty without lines."""
+    kept: list[str] = []
+    size = 0
+    for line in lines:
+        if max_chars and size + len(line) + 1 > max_chars:
+            break
+        kept.append(line)
+        size += len(line) + 1
+    if not kept:
+        return ""
+    more = len(lines) - len(kept)
+    tail = f"\n({more} more frames left out for length)" if more else ""
+    return (
+        "What was shown on screen (key frames of the meeting's screen recording, with "
+        "what each showed and the text read off it):\n" + "\n".join(kept) + tail + "\n"
+        "Use them as context for what was discussed at that time.\n" + SCREENS_FORMAT
+    )
+
+
 def format_instructions(style: str, sections: list[TypeSection] | None = None) -> str:
     return (
         FORMAT_INSTRUCTIONS
@@ -246,6 +292,10 @@ def part_payload(part: int, start: str, end: str, summary: str, data: SummaryDat
         ]
     if data.sections:
         payload["sections"] = {sec.id: section_value(sec) for sec in data.sections}
+    if data.screens:
+        payload["screens"] = [
+            {"frame": s.keyframe_id, "title": s.title, "takeaway": s.takeaway} for s in data.screens
+        ]
     return payload
 
 
@@ -566,6 +616,42 @@ def _resource_mentions(value) -> list[ResourceMention]:
     return out
 
 
+def screens_of(value) -> list[ScreenItem]:
+    """The model's "screens": one per frame id (the first wins), ids unchecked here (the
+    pipeline drops the ones that are not the meeting's frames, `known_screens`)."""
+    out: list[ScreenItem] = []
+    if not isinstance(value, list):
+        return out
+    seen: set[str] = set()
+    for v in value:
+        if not isinstance(v, dict):
+            continue
+        frame = v.get("frame") or v.get("keyframe_id") or v.get("id")
+        if not isinstance(frame, str):
+            continue
+        frame = frame.strip(" ()[]").removeprefix("frame").strip(" ()[]")
+        if not frame or frame in seen:
+            continue
+        title, takeaway = v.get("title"), v.get("takeaway")
+        out.append(
+            ScreenItem(
+                keyframe_id=frame,
+                title=" ".join(title.split())[:120] if isinstance(title, str) else "",
+                takeaway=" ".join(takeaway.split())[:400] if isinstance(takeaway, str) else "",
+            )
+        )
+        seen.add(frame)
+    return out
+
+
+def known_screens(screens: list[ScreenItem], frame_ids: list[str]) -> list[ScreenItem]:
+    """The screens that name one of `frame_ids`, in the frames' order (time)."""
+    order = {f: i for i, f in enumerate(frame_ids)}
+    return sorted(
+        (s for s in screens if s.keyframe_id in order), key=lambda s: order[s.keyframe_id]
+    )
+
+
 def snap_chapters(chapters: list[Chapter], starts: list[float]) -> list[Chapter]:
     """Move each chapter to the nearest line start; drop chapters past the end and
     duplicates that land on the same line."""
@@ -634,5 +720,6 @@ def parse_summary_response(
         client_facts=_client_facts(obj.get("client_facts")),
         resource_mentions=_resource_mentions(obj.get("resources")),
         sections=parse_sections(obj.get("sections"), sections),
+        screens=screens_of(obj.get("screens")),
     )
     return summary.strip(), data

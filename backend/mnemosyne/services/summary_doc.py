@@ -18,6 +18,10 @@ summary_data stays the projection everything reads. `apply_llm` / `apply_human` 
 summary data and body; the caller writes them, this module stores the doc. Without a working
 sidecar both raise `SummaryDocUnavailable` (the doc is forgotten first) and the caller falls back
 to replacing the summary (`tasks.carry_over`).
+
+Screens (key frames that mattered, `SummaryData.screens`) are not text blocks: each is keyed by
+its frame, its title and takeaway merged three-way against the LLM's last output in Python
+(`_merge_screens`, base in `llm.screens`), deleted ones tombstoned (section "screens").
 """
 
 from __future__ import annotations
@@ -29,7 +33,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
 
-from ..models.session import ActionItem, Chapter, ClientFact, SummaryData
+from ..models.session import ActionItem, Chapter, ClientFact, ScreenItem, SummaryData
 from .summary_ids import ensure_ids, new_id
 from .tasks import _norm, same_item
 from .topics import _norm as _topic_key
@@ -43,6 +47,7 @@ logger = logging.getLogger(__name__)
 
 VERSION = 1
 SECTIONS = ("decisions", "open_questions", "action_items")
+SCREENS = "screens"  # the tombstone section of screens; their text is the frame id
 _AT = {"decisions": "decision_at", "open_questions": "question_at"}
 _IDS = {"decisions": "decision_ids", "open_questions": "question_ids"}
 SCALARS = ("owner", "due", "at", "live")  # three-way against the LLM's last output
@@ -84,6 +89,7 @@ class LlmBase:
     topics: list[str] = field(default_factory=list)
     chapters: list[dict] = field(default_factory=list)
     client_facts: list[dict] = field(default_factory=list)
+    screens: list[dict] = field(default_factory=list)  # {id, keyframe_id, title, takeaway}
 
     def to_json(self) -> dict:
         return {
@@ -94,6 +100,7 @@ class LlmBase:
             "topics": self.topics,
             "chapters": self.chapters,
             "client_facts": self.client_facts,
+            "screens": self.screens,
         }
 
     @classmethod
@@ -107,6 +114,7 @@ class LlmBase:
             topics=list(d.get("topics") or []),
             chapters=list(d.get("chapters") or []),
             client_facts=list(d.get("client_facts") or []),
+            screens=list(d.get("screens") or []),
         )
 
     @classmethod
@@ -120,6 +128,7 @@ class LlmBase:
             topics=list(data.topics),
             chapters=[c.model_dump(mode="json") for c in data.chapters],
             client_facts=[f.model_dump(mode="json") for f in data.client_facts],
+            screens=_dump(data.screens),
         )
 
     def at(self, sec: str) -> dict[str, float | None]:
@@ -390,6 +399,7 @@ def _ids_of(data: SummaryData | None) -> tuple:
         tuple(a.id for a in data.action_items),
         tuple(data.decision_ids),
         tuple(data.question_ids),
+        tuple(s.id for s in data.screens),
     )
 
 
@@ -451,7 +461,7 @@ def _create(ctx: AppContext, session: Session, data: SummaryData, binary: str) -
     doc = Doc(body=Block(b"", base_body))
     pending: dict[str, int] = {}
     tombstones: dict[str, dict] = {}
-    taken = {i for s in SECTIONS for i, _ in section(data, s)}
+    taken = {i for s in SECTIONS for i, _ in section(data, s)} | {x.id for x in data.screens}
     for sec in SECTIONS:
         now = section(data, sec)
         ids_now = {i for i, _ in now}
@@ -489,6 +499,14 @@ def _create(ctx: AppContext, session: Session, data: SummaryData, binary: str) -
     for item_id, i in pending.items():
         doc.blocks[item_id].history = batch[i][0]
     doc.body.history = batch[body_req][0]
+    by_frame = {x.keyframe_id: x.id for x in data.screens}
+    for screen in base.screens:
+        if screen.keyframe_id in by_frame:
+            screen.id = by_frame[screen.keyframe_id]
+        else:  # deleted by hand since
+            screen.id = screen.id if screen.id and screen.id not in taken else _fresh_id(taken)
+            taken.add(screen.id)
+            tombstones[screen.id] = _tomb(SCREENS, screen.keyframe_id)
     doc.llm = LlmBase.of(base)
     doc.tombstones = tombstones
     ctx.repo.put_summary_doc(session.id, doc.to_json())
@@ -614,6 +632,7 @@ def _merge_llm(
     body_now = session.summary or ""
     taken = set(doc.blocks) | set(doc.tombstones)
     taken |= {i for s in SECTIONS for i, _ in section(current, s)}
+    taken |= {x.id for x in current.screens}
     cur_items = {a.id: a for a in current.action_items}
     new_items: dict[str, ActionItem] = {}
     # Per block merged or started: (request index, the LLM branch's text after this merge).
@@ -761,6 +780,10 @@ def _merge_llm(
         body_text = batch[body_req][1]
 
     out = _project(current, new_data, doc, new_llm, orders, texts, new_items, from_human, rebase)
+    out.screens, new_llm.screens, kept_screens = _merge_screens(
+        doc, current, new_data, rebase, taken
+    )
+    report["kept"] += kept_screens
     out.topics = apply_aliases(out.topics, ctx.settings.topic_aliases)
     report["both_texts"] = [
         texts[i] if i else body_text.strip()[:120] for i in both_texts[:BOTH_TEXTS]
@@ -847,6 +870,62 @@ def _project(
     return out
 
 
+def _merge_screens(
+    doc: Doc, current: SummaryData, new_data: SummaryData, rebase: bool, taken: set[str]
+) -> tuple[list[ScreenItem], list[dict], int]:
+    """The screens after a new LLM output: (screens, the LLM base to keep, how many kept hand
+    edits). A screen is its frame: the LLM's screen for a frame the summary shows already merges
+    into it field by field (three-way against the LLM's last output; a hand-made screen keeps
+    the human's values); one the LLM dropped stays only when edited by hand; one for a frame
+    whose screen the human deleted stays deleted; new ones go after their LLM predecessor."""
+    base = {d.get("id"): d for d in doc.llm.screens}
+    now_ids = {x.id for x in current.screens}
+    if not rebase:  # deleted by hand without going through apply_human
+        for item_id, d in base.items():
+            if item_id and item_id not in now_ids:
+                doc.tombstones[item_id] = _tomb(SCREENS, d.get("keyframe_id"))
+    dead = {
+        t["text"]: i for i, t in doc.tombstones.items() if t.get("section") == SCREENS and t["text"]
+    }
+    fresh_by_frame = {x.keyframe_id: x for x in new_data.screens}
+    kept: list[ScreenItem] = []
+    edits = 0
+    for screen in current.screens:
+        b = screen.model_dump(mode="json") if rebase else base.get(screen.id)
+        mine = b is None or (screen.title, screen.takeaway) != (b.get("title"), b.get("takeaway"))
+        edits += int(mine)
+        fresh = fresh_by_frame.get(screen.keyframe_id)
+        if fresh is None:
+            if mine:
+                kept.append(screen)
+            continue
+        values = {
+            k: three_way(b.get(k) if b else None, getattr(screen, k), getattr(fresh, k))
+            for k in ("title", "takeaway")
+        }
+        kept.append(screen.model_copy(update=values))
+    have = {x.keyframe_id: x.id for x in kept}
+    new_llm: list[dict] = []
+    new_order: list[str] = []
+    inserted: set[str] = set()
+    added: dict[str, ScreenItem] = {}
+    for fresh in new_data.screens:
+        frame = fresh.keyframe_id
+        if frame in have:
+            item_id = have[frame]
+        elif frame in dead:
+            item_id = dead[frame]  # deleted by hand: stays so
+        else:
+            item_id = _fresh_id(taken)
+            inserted.add(item_id)
+            added[item_id] = fresh.model_copy(update={"id": item_id})
+        new_order.append(item_id)
+        new_llm.append(fresh.model_copy(update={"id": item_id}).model_dump(mode="json"))
+    order = place([x.id for x in kept], new_order, inserted)
+    by_id = {x.id: x for x in kept} | added
+    return [by_id[i] for i in order], new_llm, edits
+
+
 # ---- a human edit --------------------------------------------------------------------------
 
 
@@ -866,6 +945,9 @@ def apply_human(
         for sec in SECTIONS:  # an id the human cannot bring back: a new one
             ids = [i if i not in taken else "" for i, _ in section(data, sec)]
             _set_ids(data, sec, ids)
+        for screen in data.screens:
+            if screen.id in taken:
+                screen.id = ""
         ensure_ids(data)
         body_now = session.summary or ""
         report = {"changed": 0, "added": 0, "deleted": 0}
@@ -898,6 +980,15 @@ def apply_human(
                 if item_id in sec_of:
                     doc.tombstones[item_id] = _tomb(sec_of[item_id], text)
                 report["deleted"] += 1
+        new_screens = {x.id: x for x in data.screens}
+        for screen in current.screens:
+            if screen.id not in new_screens:
+                doc.tombstones[screen.id] = _tomb(SCREENS, screen.keyframe_id)
+                report["deleted"] += 1
+            elif new_screens[screen.id] != screen:
+                report["changed"] += 1
+        old_screens = {x.id for x in current.screens}
+        report["added"] += sum(1 for i in new_screens if i not in old_screens)
         body_req = None
         if new_summary != body_now:
             body_req = batch.add(

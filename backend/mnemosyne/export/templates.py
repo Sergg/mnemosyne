@@ -115,6 +115,40 @@ def _section_heading(title: str) -> str:
     return f"{title} (section)" if title.strip().lower() in _TAKEN_HEADINGS else title
 
 
+@dataclass
+class KeyframeLine:
+    """A key frame as the note shows it (export/video.py gives `file`, the copy in
+    attachments/; None: its image is not here and only the words are written)."""
+
+    at: float
+    file: str | None
+    note: str = ""
+    description: str = ""
+    ocr_text: str = ""
+
+
+def _clock(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    return f"{seconds // 60:02d}:{seconds % 60:02d}"
+
+
+def keyframe_lines(frames: list[KeyframeLine]) -> list[str]:
+    """The "## Key frames" section's body: per frame a `### [mm:ss] note` heading, the image,
+    its description and the text read off the screen in a folded callout."""
+    lines: list[str] = []
+    for f in frames:
+        lines.append(f"### [{_clock(f.at)}] {f.note.strip() or 'Key frame'}\n")
+        if f.file:
+            lines += [f"![[{f.file}]]", ""]
+        if f.description and f.description.strip():
+            lines += [f.description.strip(), ""]
+        if f.ocr_text and f.ocr_text.strip():
+            lines.append("> [!note]- Text on screen")
+            lines.extend(f"> {x}" if x.strip() else ">" for x in f.ocr_text.strip().splitlines())
+            lines.append("")
+    return lines
+
+
 def _section_lines(sec: SummarySection) -> list[str]:
     """A summary section as markdown lines ([] when it is empty)."""
     if sec.kind == "text":
@@ -199,6 +233,9 @@ def render_meeting_note(
     parts: Collection[str] | None = None,  # which of PARTS to write; None: all of them
     block_ids: bool = True,  # Obsidian block ids (^m-<id>) after items
     transcript_style: TranscriptStyle | None = None,  # None: every line, with its time
+    keyframes: list[KeyframeLine] | None = None,  # the "## Key frames" section (Obsidian)
+    keyframe_file: Callable[[str], str | None] | None = None,  # key frame id -> its copy
+    videos: list[tuple[str, str]] | None = None,  # (file in attachments/, caption): "## Video"
 ) -> str:
     """Render a complete Obsidian-compatible note with YAML frontmatter.
 
@@ -227,6 +264,11 @@ def render_meeting_note(
     `parts` (a markdown download with chosen parts, api/routes/export.py) keeps only those of
     PARTS; the title is always there. `block_ids=False` leaves out the `^m-<id>` block ids, which
     mean something only in the vault.
+    The summary's screens (`summary_data.screens`) are a "## Screens" section with the key
+    frame's image when `keyframe_file(id)` gives its copy. `keyframes` and `videos` (the vault
+    export with obsidian_export_keyframes / obsidian_export_video) are the "## Key frames" and
+    "## Video" sections. These sections are generated: export/note_parse.py cuts them out of
+    the text merge and never reads them back.
     """
     tags = tags if tags is not None else ["meeting", "mnemosyne"]
     wanted = set(PARTS) if parts is None else set(parts)
@@ -353,6 +395,15 @@ def render_meeting_note(
                 sections.append(f"## {_section_heading(sec.title)}\n")
                 sections.extend(body)
                 sections.append("")
+        if summary_data.screens and "summary" in wanted:
+            sections.append("## Screens\n")
+            for screen in summary_data.screens:
+                file = keyframe_file(screen.keyframe_id) if keyframe_file else None
+                sections.append(f"### {screen.title.strip() or 'Screen'}\n")
+                if file:
+                    sections += [f"![[{file}]]", ""]
+                if screen.takeaway.strip():
+                    sections += [screen.takeaway.strip(), ""]
         if summary_data.chapters and "summary" in wanted:
             sections.append("## Chapters\n")
             link = linker()
@@ -382,6 +433,15 @@ def render_meeting_note(
                 line += f" {said}"
             sections.append(line)
         sections.append("")
+
+    if keyframes:
+        sections.append("## Key frames\n")
+        sections.extend(keyframe_lines(keyframes))
+
+    if videos:
+        sections.append("## Video\n")
+        for file, caption in videos:
+            sections += [f"![[{file}]]", caption, ""]
 
     if notes and "notes" in wanted:
         sections.append("## Notes\n")

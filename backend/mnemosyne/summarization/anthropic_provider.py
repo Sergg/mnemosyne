@@ -6,7 +6,7 @@ import re
 
 import httpx
 
-from .provider import summarize_user_prompt
+from .provider import b64, image_mime, summarize_user_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -52,12 +52,37 @@ class AnthropicProvider:
         self, system_prompt: str, user_prompt: str, model: str, think: bool = True
     ) -> str:
         """One chat turn: system + user message, returns the assistant text."""
+        return await self._messages(model, system_prompt, user_prompt, think)
+
+    async def vision_models(self) -> list[str]:
+        """Every Claude model from 3 on takes images."""
+        return await self.list_models()
+
+    async def complete_vision(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        images: list[bytes],
+        model: str,
+        think: bool = False,
+    ) -> str:
+        """One chat turn with the images as base64 `image` blocks before the text."""
+        content = [
+            {
+                "type": "image",
+                "source": {"type": "base64", "media_type": image_mime(i), "data": b64(i)},
+            }
+            for i in images
+        ] + [{"type": "text", "text": user_prompt}]
+        return await self._messages(model, system_prompt, content, think)
+
+    async def _messages(self, model: str, system_prompt: str, content, think: bool) -> str:
         body = {
             "model": model,
             # Thinking counts against max_tokens; 16000 is the ceiling without streaming.
             "max_tokens": 16000,
             "system": system_prompt,
-            "messages": [{"role": "user", "content": user_prompt}],
+            "messages": [{"role": "user", "content": content}],
         }
         if not think and thinks_by_default(model):
             # Thinking cannot be disabled on these models; ask for less of it.

@@ -27,6 +27,11 @@ Rules, exactly as implemented:
   without images is byte for byte what it was before) lists the images the notes show. The notes
   text keeps `![caption](mnemosyne:image/<sha>.<webp|jpeg>@<w>x<h>)` for each of them; the
   reader maps the `<sha>` to the `ImageRef` with that `id`. A left-out image is `[image: caption]`.
+- `Manifest.frames` (additive the same way; absent when empty, FORMAT stays 1) lists key frames of
+  the meeting's screen video (docs/plans/2026-12-14-video-recording.md 9.1): `{image, at,
+  caption}`, `image` the `id` of an `ImageRef` in `images` (sealed like the notes' images), `at`
+  seconds on the meeting's timeline, `caption` the frame's own note (never text read off the
+  screen). A viewer that predates it simply does not show them.
 - `Manifest.live` (additive the same way; absent from the canonical JSON when None, FORMAT stays
   1) = `{sign, box}`, the owner's Ed25519 and X25519 public keys as 64 lowercase hex characters
   each, for a live publication (services/pub_live_format.py; publication_live_v1.json).
@@ -184,6 +189,12 @@ class Chapter(_Strict):
     start: float
 
 
+class Frame(_Strict):
+    image: str  # the `id` of its ImageRef in `Manifest.images`
+    at: float
+    caption: str = ""
+
+
 class Quote(_Strict):
     id: str
     text: str
@@ -226,6 +237,7 @@ class Manifest(_Strict):
     notes: str | None = None
     quotes: list[Quote] = []
     images: list[ImageRef] = []
+    frames: list[Frame] = []  # additive, like `images`: absent from the JSON when empty
     live: LiveKeys | None = None  # additive, like `images`: absent from the JSON when None
 
 
@@ -240,6 +252,8 @@ def manifest_bytes(manifest: Manifest) -> bytes:
     value = manifest.model_dump(mode="json")
     if not value["images"]:
         del value["images"]  # additive: a manifest without images is what it always was
+    if not value["frames"]:
+        del value["frames"]  # the same for one without key frames
     if value["live"] is None:
         del value["live"]  # the same for a publication that is not live
     return canonical_json(value)

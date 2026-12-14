@@ -62,6 +62,19 @@
 		return fillImages(notesBox, notes.slots, loadImage);
 	});
 
+	// Key frames of the screen video: pictures of `images`, filled the same way as the notes'.
+	const frames = $derived(
+		(m.frames ?? []).flatMap((f) => {
+			const image = (m.images ?? []).find((i) => i.id === f.image);
+			return image ? [{ image, caption: f.caption ?? '', at: f.at }] : [];
+		})
+	);
+	let framesBox = $state<HTMLElement | null>(null);
+	$effect(() => {
+		if (!framesBox) return;
+		return fillImages(framesBox, frames, loadImage);
+	});
+
 	/** The tint of a part a thread pointed at (its `transition-colors` fades it in and out). */
 	const tint = (key: string) => (highlight === key ? 'bg-sky-950/40' : '');
 	const item = (target: ItemTarget, x: { id: string; text: string }): Draft => ({ anchor: itemAnchor(target, x.id), line: x.text });
@@ -245,6 +258,23 @@
 			</div>
 			<div bind:this={notesBox}><Markdown text={notes.markdown} /></div>
 			{@render passageButton('notes')}
+		</section>
+	{/if}
+
+	{#if frames.length}
+		<section data-testid="frames">
+			<h2 class="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-500">On screen</h2>
+			<div bind:this={framesBox} class="space-y-3">
+				{#each frames as f, i (i)}
+					<figure>
+						<div data-mn-image={i}></div>
+						<figcaption class="flex gap-3 text-sm text-gray-300">
+							<span class="shrink-0 pt-0.5 font-mono text-xs text-gray-500">{formatClock(f.at)}</span>
+							{#if f.caption}<span>{f.caption}</span>{/if}
+						</figcaption>
+					</figure>
+				{/each}
+			</div>
 		</section>
 	{/if}
 

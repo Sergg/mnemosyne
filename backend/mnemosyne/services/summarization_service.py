@@ -10,13 +10,15 @@ from collections import OrderedDict
 from collections.abc import Callable
 
 from ..config import Settings, TypeSection
-from ..models.session import ActionItem, ClientFact, SummaryData
+from ..models.session import ActionItem, ClientFact, ScreenItem, SummaryData
 from ..summarization.anthropic_provider import AnthropicProvider
 from ..summarization.ollama import OllamaProvider
 from ..summarization.openai_provider import OpenAIProvider
 from ..summarization.prompts import (
+    SCREENS_FORMAT,
     extract_json,
     get_system_prompt,
+    keyframe_block,
     mmss,
     parse_seconds,
     parse_summary_response,
@@ -138,8 +140,13 @@ class SummarizationService:
         instructions: str = "",
         on_progress: Callable[[str], None] | None = None,
         sections: list[TypeSection] | None = None,
+        frames: list[tuple[float, str]] | None = None,
+        frames_chars: int = 0,
     ) -> dict:
-        """`sections`: extra parts of the summary (the meeting type's, series memory's)."""
+        """`sections`: extra parts of the summary (the meeting type's, series memory's).
+        `frames`: (time, line) of the key frames shown (pipeline `keyframe_lines`), at most
+        `frames_chars` of them in a prompt; in a long meeting each part gets the frames of its
+        own time."""
         provider = self.providers.get(provider_name)
         if provider is None:
             available = list(self.providers.keys())
@@ -171,8 +178,12 @@ class SummarizationService:
             len(ranges),
         )
         if len(ranges) == 1:
+            shown = keyframe_block([line for _, line in frames or []], frames_chars)
             system_prompt = get_system_prompt(
-                len(segments), style=style, extra=instructions, sections=sections
+                len(segments),
+                style=style,
+                extra=f"{instructions}\n{shown}".strip(),
+                sections=sections,
             )
             raw = await provider.summarize("\n".join(lines), model, system_prompt)
             summary, data = parse_summary_response(raw, style=style, sections=sections)
@@ -187,6 +198,8 @@ class SummarizationService:
                 instructions,
                 on_progress,
                 sections,
+                frames,
+                frames_chars,
             )
         data.chapters = snap_chapters(data.chapters, starts)
         snap_item_times(data, starts)
@@ -213,23 +226,31 @@ class SummarizationService:
         instructions,
         on_progress,
         sections=None,
+        frames=None,
+        frames_chars=0,
     ) -> tuple[str, SummaryData]:
-        """Map: summarize each part on its own. Reduce: merge the partial JSONs."""
+        """Map: summarize each part on its own. Reduce: merge the partial JSONs. A key frame
+        goes to the part whose time it falls in (from its first line to the next part's)."""
         parts = []
         total = len(ranges)
         for n, (a, b) in enumerate(ranges, start=1):
             if on_progress:
                 on_progress(f"Summarizing part {n} of {total}")
             start, end = mmss(segments[a]["start"]), mmss(segments[b - 1]["end"])
+            lo = float(segments[a]["start"]) if n > 1 else float("-inf")
+            hi = float(segments[b]["start"]) if b < len(segments) else float("inf")
+            shown = keyframe_block([x for t, x in frames or [] if lo <= t < hi], frames_chars)
             system = get_system_prompt(
                 b - a,
                 style=style,
-                extra=f"{instructions}\n{partial_instructions(n, total, start, end)}",
+                extra=f"{instructions}\n{shown}\n{partial_instructions(n, total, start, end)}",
                 sections=sections,
             )
             raw = await self._summarize_part(provider, model, system, "\n".join(lines[a:b]))
             summary, data = parse_summary_response(raw, style=style, sections=sections)
             parts.append(part_payload(n, start, end, summary, data))
+        if frames:  # the parts' screens are merged too
+            instructions = f"{instructions}\n{SCREENS_FORMAT}".strip()
         return await self._merge(provider, model, parts, style, instructions, on_progress, sections)
 
     async def _summarize_part(self, provider, model: str, system: str, text: str) -> str:
@@ -285,6 +306,8 @@ class SummarizationService:
             return merge_parts(parts, style, sections)
         if not data.chapters:
             data.chapters = merge_parts(parts, style)[1].chapters
+        if not data.screens:
+            data.screens = merge_screens(parts)
         return summary, data
 
 
@@ -361,7 +384,20 @@ def merge_parts(
         chapters=parse_summary_response(raw_chapters)[1].chapters,
         client_facts=facts,
         sections=merge_sections(parts, sections),
+        screens=merge_screens(parts),
     )
+
+
+def merge_screens(parts: list[dict]) -> list[ScreenItem]:
+    """The parts' screens, one per frame (the first part's)."""
+    out: list[ScreenItem] = []
+    for p in parts:
+        for s in p.get("screens", []):
+            if not any(x.keyframe_id == s["frame"] for x in out):
+                out.append(
+                    ScreenItem(keyframe_id=s["frame"], title=s["title"], takeaway=s["takeaway"])
+                )
+    return out
 
 
 def merge_sections(parts: list[dict], specs: list[TypeSection] | None) -> list:

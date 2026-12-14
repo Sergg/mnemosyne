@@ -260,3 +260,23 @@ async def get_media(
         raise HTTPException(423, "The image is sealed and its key is not available") from e
     kind = notes_media.MEDIA_TYPES.get(notes_media.sniff(data) or "", "application/octet-stream")
     return Response(content=data, media_type=kind)
+
+
+@router.get("/keyframes/{session_id}/{sha256}")
+async def get_keyframe(
+    session_id: str, sha256: str, request: Request, ctx: AppContext = Depends(get_ctx)
+):
+    """The bytes of a key frame image of a meeting (the document only carries its metadata),
+    for the computer that synced the meeting: as `get_media`, from services/keyframes.py."""
+    from ...services import keyframes
+
+    _sync_peer(request, ctx)
+    if not await asyncio.to_thread(ctx.sync.carries, session_id):
+        raise HTTPException(404, "No such image")
+    try:
+        data, kind = await asyncio.to_thread(keyframes.read_image, ctx, session_id, sha256)
+    except (FileNotFoundError, ValueError) as e:
+        raise HTTPException(404, "No such image") from e
+    except PermissionError as e:
+        raise HTTPException(423, "The image is sealed and its key is not available") from e
+    return Response(content=data, media_type=f"image/{kind}")

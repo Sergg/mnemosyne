@@ -5,7 +5,8 @@ Every part of both meetings (services/parts.py) is put in the order it was recor
 into one meeting audio; transcripts move with their parts. The other meeting's speakers are
 matched to this one's by voice; a name given there and not matched here stays. Its files move
 into this meeting's folder (nothing is re-encoded but the joined audio), its notes are added to
-these, and it is then deleted. A summary is made again over the whole meeting.
+these, and it is then deleted. Screen video segments and key frames follow their parts onto the
+combined timeline. A summary is made again over the whole meeting.
 """
 
 from __future__ import annotations
@@ -20,10 +21,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ..models.session import Recording, Session, SessionStatus
+from ..models.session import Keyframe, Recording, Session, SessionStatus, VideoSegment
 from ..models.transcript import TranscriptSegment
 from ..transcription.speaker_embedders import thresholds
-from . import notes_media, notes_sections, shared_notes
+from . import keyframes, notes_media, notes_sections, shared_notes
 from .notes_chips import retarget_chips
 from .parts import (
     audio_seconds,
@@ -168,6 +169,54 @@ def relabel_speakers(
     return relabel
 
 
+def _video_and_frames(
+    target: Session, other: Session, all_pieces: list[Piece], folder: Path
+) -> tuple[list[VideoSegment], list[Keyframe]]:
+    """The video segments and key frames of both meetings on the combined timeline: each
+    follows its part (new number, new offset; the seconds into the part stay). The other
+    meeting's video files move into this meeting's folder as `video-<part>-<n>.mp4[.enc]`
+    under a name no file there has; this meeting's keep theirs (the record knows them so)."""
+    place: dict[tuple[str, int], tuple[int, float]] = {}
+    offset = 0.0
+    for n, piece in enumerate(all_pieces):
+        place[(piece.session.id, piece.part)] = (n, offset)
+        offset += piece.length
+
+    def where(session: Session, at: float, part: int | None = None) -> tuple[int, float, float]:
+        starts = offsets(session)
+        old = part if part in starts else part_of(at, starts)
+        n, start = place.get((session.id, old), (old, starts.get(old, 0.0)))
+        return n, start, at - starts.get(old, 0.0)
+
+    video: list[VideoSegment] = []
+    for session in (target, other):
+        for v in session.video_segments:
+            n, start, into = where(session, v.offset, v.part)
+            update: dict = {"part": n, "offset": round(start + max(0.0, into), 3)}
+            path = Path(v.path) if v.path else None
+            if session.id != target.id and path is not None and path.is_file():
+                suffix = ".mp4.enc" if path.name.endswith(".enc") else ".mp4"
+                k = 0
+                while (
+                    (folder / f"video-{n}-{k}{suffix}").exists()
+                    or (folder / f"video-{n}-{k}.mp4").exists()
+                    or (folder / f"video-{n}-{k}.mp4.enc").exists()
+                ):
+                    k += 1
+                dest = folder / f"video-{n}-{k}{suffix}"
+                path.rename(dest)
+                update["path"] = str(dest)
+            video.append(v.model_copy(update=update))
+    frames: list[Keyframe] = []
+    for session in (target, other):
+        for kf in session.keyframes:
+            _, start, into = where(session, kf.at)
+            frames.append(kf.model_copy(update={"at": round(start + max(0.0, into), 2)}))
+    video.sort(key=lambda v: v.offset)
+    frames.sort(key=lambda k: k.at)
+    return video, frames
+
+
 def _move(path: Path, folder: Path, prefix: str) -> Path:
     if not path.exists() or path.parent == folder:
         return path
@@ -304,6 +353,7 @@ def _combine(app: AppContext, target: Session, other: Session, update) -> dict:
         segments += shift(segs, offset)
         offset += piece.length
     segments.sort(key=lambda s: (s.start, s.end))
+    video, frames = _video_and_frames(target, other, all_pieces, folder)
 
     # The other meeting's clips and anything else in its folder come along; nothing is lost.
     other_folder = app.settings.recordings_dir / other.id
@@ -337,6 +387,13 @@ def _combine(app: AppContext, target: Session, other: Session, update) -> dict:
     app.repo.move_comments(
         [(piece.session.id, piece.part, target.id, n) for n, piece in enumerate(all_pieces)]
     )
+    # The screen video and key frames follow their parts too; the other meeting's key frame
+    # images change hands before it is deleted.
+    if video or target.video_segments:
+        app.repo.set_video_segments(target.id, video)
+    if frames or target.keyframes:
+        app.repo.set_keyframes(target.id, frames)
+    keyframes.move_session(app, other.id, target.id)
     if segments:
         app.sessions.set_transcript(target.id, segments)
         from . import supervision

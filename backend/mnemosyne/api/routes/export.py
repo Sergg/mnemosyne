@@ -203,6 +203,31 @@ def _images(
     return lambda sha, ext: available.get(sha)
 
 
+def _video_and_keyframes(ctx: AppContext, session, exporter: ObsidianExporter) -> None:
+    """The screen video's key frames (obsidian_export_keyframes) and segments with their audio
+    (obsidian_export_video) copied to attachments/ for the note (export/video.py). The summary's
+    screens embed the key frames' copies when they are made."""
+    from ...export.obsidian import note_stem
+    from ...export.video import keyframe_files, video_files
+
+    root = exporter.vault_path
+    if not root.is_dir():
+        return
+    folder = root / exporter.subfolder / "attachments"
+    stem = note_stem(session)
+    st = ctx.settings
+    if st.obsidian_export_keyframes and session.keyframes:
+        try:
+            exporter.keyframe_file, exporter.keyframes = keyframe_files(ctx, session, folder, stem)
+        except Exception:
+            logger.warning("Key frames of %s not exported", session.id, exc_info=True)
+    if st.obsidian_export_video and session.video_segments:
+        try:
+            exporter.videos = video_files(ctx, session, folder, stem)
+        except Exception:
+            logger.warning("Video of %s not exported", session.id, exc_info=True)
+
+
 def before_export(ctx: AppContext, session, vault_path: str):
     """Runs before a meeting is written to the vault, and returns the session to write (read
     again): ticks and edits to the summary made in the note in Obsidian are taken back first,
@@ -276,6 +301,7 @@ def _export_session(ctx: AppContext, session, vault_path: str, decisions: bool):
     session = before_export(ctx, session, vault_path)
     exporter = build_exporter(ctx, vault_path, session)
     exporter.image_file = _images(ctx, session, exporter)
+    _video_and_keyframes(ctx, session, exporter)
     path = exporter.export(
         session,
         _resources(ctx, session, exporter),

@@ -30,7 +30,7 @@ class UiState {
   locked = $state(false);
   /** Recording needs a word on consent first (the server's require_consent, team mode). `moveId`: not a
    * recording but a meeting waiting to move to the team, which asks how its people agreed. */
-  consentAsk = $state<{ fresh: boolean; moveId?: string } | null>(null);
+  consentAsk = $state<{ fresh: boolean; auto?: boolean; moveId?: string } | null>(null);
   /** a team server and this browser is not signed in: show the sign-in screen. */
   signIn = $state(false);
   signInError = $state('');

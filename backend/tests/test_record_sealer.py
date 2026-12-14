@@ -530,6 +530,33 @@ def test_external_notes_paths_advance_sync_seq(client, ctx, rig):
     )
 
 
+def test_keyframe_and_video_paths_advance_sync_seq(ctx, rig):
+    """The screen video's key frames and segments are in the sealed meta (when there are any):
+    every repository write to them is a new version."""
+    from mnemosyne.models.session import Keyframe, VideoSegment
+
+    sid, repo = rig.sid, ctx.repo
+    kf = Keyframe(id="k1", at=3.0, image="a" * 64 + ".webp@10x10")
+    rig.step("key frame added", lambda: repo.add_keyframe(sid, kf), ["meta"])
+    rig.step("key frame note", lambda: repo.update_keyframe(sid, "k1", note="The plan"), ["meta"])
+    rig.step(
+        "key frames set",
+        lambda: repo.set_keyframes(sid, [*repo.keyframes(sid), Keyframe(id="k2", at=5.0)]),
+        ["meta"],
+    )
+    rig.step("key frame deleted", lambda: repo.delete_keyframe(sid, "k2"), ["meta"])
+    rig.step(
+        "video segments set",
+        lambda: repo.set_video_segments(sid, [VideoSegment(id="v1", duration=8.0, label="DP-1")]),
+        ["meta"],
+    )
+    rig.step(
+        "video segments added",
+        lambda: repo.add_video_segments(sid, [VideoSegment(id="v2", offset=8.0, duration=2.0)]),
+        ["meta"],
+    )
+
+
 # ---- coverage: library sync -------------------------------------------------------------------
 
 

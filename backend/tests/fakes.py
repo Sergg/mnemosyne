@@ -157,3 +157,28 @@ class FakeProvider:
             {"transcript": transcript, "model": model, "system_prompt": system_prompt}
         )
         return self.summary
+
+
+class FakeVisionProvider(FakeProvider):
+    """FakeProvider that also looks at pictures (summarization/provider.py VisionProvider)."""
+
+    def __init__(self, models=None, vision: list[str] | None = None, description="A slide."):
+        super().__init__(models)
+        self.vision = vision if vision is not None else list(self.models[:1])
+        self.description = description
+        self.vision_calls: list[dict] = []
+
+    async def vision_models(self) -> list[str]:
+        return list(self.vision)
+
+    async def complete_vision(self, system_prompt, user_prompt, images, model, think=False):
+        self.vision_calls.append(
+            {
+                "system": system_prompt,
+                "user": user_prompt,
+                "images": images,
+                "model": model,
+                "think": think,
+            }
+        )
+        return self.description

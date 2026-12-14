@@ -218,6 +218,10 @@ extra out uninstalls it; `onnx` is Parakeet). The `gpu` extra pulls torch
   `pgre[p]` bracket trick or `fuser -k <port>/tcp`. A `uv run uvicorn` child survives
   killing the `uv` wrapper; kill by port.
 
+- The screen recorder is `python -m mnemosyne.screen` (record|pick|doctor), not a Rust sidecar. Tests and demo mode use
+  `--fake bars` (`MNEMOSYNE_SCREEN_FAKE=1`, or `MNEMOSYNE_DEMO=1`: audio/video.py `fake_wanted`); never record the real
+  screen in tests (it would open the portal dialog and capture whatever is on screen).
+
 - Tests never reach *.petty.services: conftest `no_our_servers` and `use_our_servers=False` in the settings fixture; the e2e
   backend (tests-e2e/start-backend.sh) sets it false. `deploy/ours/test/smoke.sh` edits /etc/hosts and refuses outside CI.
   The ours-health workflow's schedule stays commented out until the servers run (manual only until then).
@@ -862,6 +866,24 @@ Markdown export (released as 0.37.0, routes/export.py, export/subtitles.py): the
 the parts chosen (`render_meeting_note` `parts`, plain or Obsidian style, transcript timestamps/merge/range), copies it as rich
 text, and writes .srt/.vtt; several meetings as one file or a zip (`POST /api/export/markdown`, ExportMeetingsDialog.svelte).
 Saving to a path is this computer only (`_this_computer`).
+
+Video and key frames (unreleased, docs/plans/2026-12-14-video-recording.md, guide docs/video.md, API in api-reference.md
+"Video and keyframes"): screen video beside the audio of each recording (window / monitor / all monitors in one file),
+`VideoRequest` on `/api/audio/start`, `VideoState` + `video_state` events. Recorder mnemosyne/screen (portal ScreenCast via
+jeepney + gst-launch pipewiresrc + ffmpeg nvenc/vaapi/x264 into fragmented MP4; a Mac: ffmpeg avfoundation, no single
+window); audio/video.py (start/stop/switch, remembered sources in `<data_dir>/video_sources.json`, remux in `finish` to
+`recordings/<id>/video-<part>-<seg>.mp4`, recovery), `Session.video_segments`, `delete_video` + `video_retention_days`.
+Key frames (services/keyframes.py, images in `<data_dir>/keyframes/<id>/`, kept when audio/video go; `Session.keyframes`,
+origin manual|bookmark|suggested|accepted): `snap` from the recorder or cut from the file, OCR + vision description
+(`keyframes` job, services/keyframe_recognition.py; never cloud for `local_only`), `SummaryData.screens`, suggestions after a
+stop (`keyframe_suggest`, services/keyframe_suggest.py, `keyframe_auto_suggest`, at most 30). Video files are in the records
+manifest's `audio` map; frames/video metadata in `meta` only when present (vectors unchanged). Video never travels; frames go
+by library sync, as a share part (`ShareParts.frames`, off by default, `SharedMeeting.frames`, images via `/api/share/media`)
+and into publications (`PublicationSelection.keyframes`, sealed `image` blobs + the additive manifest `frames`, caption =
+the note only, never OCR). `mnemosyne --keyframe [--note]` and the tray's "Key frame" go through the UI like `--mark`.
+A video FILE of the call goes beside the audio (`PUT /api/sessions/{id}/video/attach`, raw body, `video_attach` job,
+services/video_attach.py: placed by its sound only when the correlation peak stands out, else 0; segment kind `file`;
+imports keep their picture this way and their recording becomes `.audio.mka`). Not done: `local` vision, browser recorder, satellite video.
 
 Candidates next: offline installer (pre-seeded uv cache). Flathub is on hold (Corey, 2026-09-29).
 

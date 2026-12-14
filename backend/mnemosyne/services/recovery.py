@@ -123,7 +123,9 @@ def _recorders_writing(paths: set[str]) -> list[int]:
         # argv[0] first: a recorder started with another argv[0] has a different kernel name.
         names = {os.path.basename(argv[0])} if argv else set()
         names.add(info.get("name") or "")
-        if not names & set(RECORDER_NAMES):
+        # The screen recorder is Python: `python -m mnemosyne.screen record ...` (audio/video.py).
+        screen = "mnemosyne.screen" in argv[1:3] and "record" in argv[1:4]
+        if not names & set(RECORDER_NAMES) and not screen:
             continue
         # The output is an argument, alone or as `--flag=path`.
         if any(a in paths or a.partition("=")[2] in paths for a in argv[1:]):
@@ -318,6 +320,19 @@ def recover_session(app: AppContext, session_id: str):
                 sources=[r.device_name for r in recordings],
                 ended=ended,
             )
+            if manifest is not None:  # the video it recorded (audio/video.py)
+                try:
+                    from ..audio.video import recover_segments
+
+                    data = json.loads(manifest.read_text())
+                    recovered_video = await recover_segments(
+                        app, session_id, folder, data, recordings[0].part, offset
+                    )
+                    from .keyframes import link_segments
+
+                    link_segments(app, session_id, recovered_video)
+                except Exception:
+                    logger.warning("Video of %s not recovered", session_id, exc_info=True)
             await asyncio.to_thread(seal_session_audio, app, session_id)
             if manifest is not None:
                 manifest.unlink(missing_ok=True)

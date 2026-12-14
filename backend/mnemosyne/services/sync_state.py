@@ -18,9 +18,11 @@ from ..models.session import (
     AgendaItem,
     CopilotNotes,
     ExternalNotes,
+    Keyframe,
     NotesItem,
     Recording,
     SummaryData,
+    VideoSegment,
 )
 from ..models.speaker import PYANNOTE_SPACE
 from ..models.sync_session import (
@@ -47,6 +49,17 @@ CLASH_SECONDS = 2.0
 def _b64(raw) -> str:
     """A BLOB column as base64 text, "" for NULL."""
     return base64.b64encode(bytes(raw)).decode("ascii") if raw else ""
+
+
+def _json_list(raw, model) -> list:
+    """A JSON list column (`video_segments`, `keyframes`) as models; bad entries skipped."""
+    out = []
+    for x in json.loads(raw or "[]"):
+        try:
+            out.append(model.model_validate(x))
+        except ValueError:
+            continue
+    return out
 
 
 def _voices_by_space(rows: list[dict]) -> dict[str, dict[str, list[float]]]:
@@ -201,6 +214,12 @@ def export_session(
             )
             for x in repo.media_rows(session_id)
         ],
+        # The video never travels, nor where it lies on the origin.
+        video_segments=[
+            v.model_copy(update={"path": ""})
+            for v in _json_list(r.get("video_segments"), VideoSegment)
+        ],
+        keyframes=_json_list(r.get("keyframes"), Keyframe),
         # Every space in `speaker_voices`; the pyannote one again in `speaker_embeddings`, which
         # is all an older peer reads.
         speaker_voices=_voices_by_space(rows["embeddings"]),

@@ -99,6 +99,16 @@ def _convert_audio(app: AppContext, session_id: str, key: bytes | None) -> tuple
     for original in originals:
         original.unlink(missing_ok=True)
     originals.clear()
+    # The screen video (audio/video.py): one file per segment.
+    segments = [
+        s.model_copy(update={"path": convert(s.path)}) if s.path else s
+        for s in session.video_segments
+    ]
+    if any(a.path != b.path for a, b in zip(segments, session.video_segments, strict=True)):
+        app.repo.set_video_segments(session_id, segments, quiet=True)
+    for original in originals:
+        original.unlink(missing_ok=True)
+    originals.clear()
     for clip in _session_files(app, session_id):  # clips are found by name, not stored
         if clip.name.endswith(".part"):
             continue
@@ -112,9 +122,14 @@ def convert_media(app: AppContext, key: bytes | None) -> tuple[int, list[str]]:
     """Encryption turned on (key) or off (None): seal or open the images of every meeting's
     notes (notes_media/<id>/). Walks the folders, not the meetings: a meeting recorded elsewhere
     has no audio here but may have images. A `.part` (an upload being written) is left."""
-    base = app.settings.notes_media_dir
     converted, errors = 0, []
-    for folder in sorted(base.iterdir()) if base.is_dir() else []:
+    # The key frames of the meetings' video (services/keyframes.py) are kept the same way.
+    folders = [
+        folder
+        for base in (app.settings.notes_media_dir, app.settings.keyframes_dir)
+        for folder in (sorted(base.iterdir()) if base.is_dir() else [])
+    ]
+    for folder in folders:
         for file in sorted(folder.iterdir()) if folder.is_dir() else []:
             if not file.is_file() or file.name.endswith(".part"):
                 continue
@@ -131,13 +146,17 @@ def convert_media(app: AppContext, key: bytes | None) -> tuple[int, list[str]]:
     return converted, errors
 
 
-def seal_session_audio(app: AppContext, session_id: str) -> None:
-    """After a recording stops or a file is imported: encrypt its audio when encryption is on."""
+def seal_session_media(app: AppContext, session_id: str) -> None:
+    """After a recording stops or a file is imported: encrypt its audio and video when
+    encryption is on."""
     key = app.file_key
     if app.settings.encrypt_at_rest and key is not None:
         _, errors = _convert_audio(app, session_id, key)
         for e in errors:
             logger.error("Audio left unencrypted: %s", e)
+
+
+seal_session_audio = seal_session_media  # the name before video
 
 
 def _upgrade_record(app: AppContext, session_id: str) -> None:

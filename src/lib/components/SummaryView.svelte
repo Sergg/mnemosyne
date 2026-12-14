@@ -9,7 +9,7 @@
 	import { providerLabel } from '$lib/app/providers.js';
 	import NarrateButton from './NarrateButton.svelte';
 	import { copyText } from '$lib/app/clipboard.js';
-	import { listModels, listSummaryStyles, summarizeSession, getSettings, getSystemInfo } from '$lib/api/backend.js';
+	import { keyframeImageUrl, listModels, listSummaryStyles, summarizeSession, getSettings, getSystemInfo } from '$lib/api/backend.js';
 	import { sessionState } from '$lib/stores/session.svelte.js';
 	import { toastState } from '$lib/stores/toast.svelte.js';
 	import { jobsState } from '$lib/stores/jobs.svelte.js';
@@ -441,6 +441,13 @@
 	});
 
 	const data = $derived(sessionState.activeSession?.summary_data ?? null);
+	// What the key frames showed that mattered, each with its frame (gone frames keep their text).
+	const screens = $derived(
+		(data?.screens ?? []).map((sc) => ({
+			...sc,
+			frame: sessionState.activeSession?.keyframes?.find((k) => k.id === sc.keyframe_id) ?? null
+		}))
+	);
 
 	// The same tasks and decisions in other meetings.
 	let links = $state<SessionLinks | null>(null);
@@ -760,6 +767,31 @@
 									</li>
 								{/each}
 							</ol>
+						</section>
+					{/if}
+					{#if screens.length}
+						<section class="bg-gray-900 border border-gray-700 rounded-lg p-3 md:col-span-2" aria-label="On screen">
+							<h4 class="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2">On screen</h4>
+							<ul class="space-y-2">
+								{#each screens as sc (sc.id || sc.keyframe_id)}
+									<li class="flex gap-3">
+										{#if sc.frame && sessionState.activeSession}
+											<button onclick={() => sc.frame && openChapter(sc.frame.at)} class="w-32 flex-shrink-0 overflow-hidden rounded bg-black" title="Go to {fmtTime(sc.frame.at)}">
+												{#if sc.frame.image}
+													<img src={keyframeImageUrl(sessionState.activeSession.id, sc.frame)} alt={sc.title} loading="lazy" class="aspect-video w-full object-contain" />
+												{/if}
+											</button>
+										{/if}
+										<div class="min-w-0 text-sm">
+											<p class="text-gray-200">
+												{#if sc.frame}<button onclick={() => sc.frame && openChapter(sc.frame.at)} class="mr-1 font-mono text-xs text-blue-400 hover:text-blue-300">{fmtTime(sc.frame.at)}</button>{/if}
+												<span class="font-medium">{sc.title}</span>
+											</p>
+											{#if sc.takeaway}<p class="text-gray-400">{sc.takeaway}</p>{/if}
+										</div>
+									</li>
+								{/each}
+							</ul>
 						</section>
 					{/if}
 					{#if data.open_questions.length}

@@ -1,5 +1,7 @@
 """Bookmarks: moments marked as important, while recording or afterwards."""
 
+import asyncio
+import logging
 import time
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -8,6 +10,8 @@ from ...models.base import ApiModel
 from ...models.session import Bookmark
 from ...services.parts import offsets, part_of
 from ..context import AppContext, get_ctx
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/sessions/{session_id}/bookmarks", tags=["bookmarks"])
 
@@ -21,6 +25,32 @@ class BookmarkCreate(ApiModel):
 
 class BookmarkUpdate(ApiModel):
     note: str
+
+
+def _snap_with(ctx: AppContext, session_id: str, recording, note: str) -> None:
+    """A bookmark while the screen is recorded also keeps that frame (`bookmark_snaps_frame`),
+    so nobody has to choose between the two buttons. In the background: the bookmark answers
+    at once, and a frame that cannot be taken changes nothing about it."""
+    video = getattr(recording, "video", None)
+    if video is None or video.state != "recording":
+        return
+
+    async def take() -> None:
+        from ...services import keyframes
+        from ...services.keyframe_recognition import submit
+
+        try:
+            kf = await keyframes.create(ctx, session_id, None, note, origin="bookmark")
+            submit(ctx, session_id, [kf.id])
+        except Exception:
+            logger.info("No key frame with the bookmark in %s", session_id, exc_info=True)
+
+    task = asyncio.create_task(take())
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+
+
+_tasks: set = set()
 
 
 def _publish(ctx: AppContext, session_id: str) -> None:
@@ -44,6 +74,8 @@ async def add(session_id: str, request: BookmarkCreate, ctx: AppContext = Depend
         seconds = request.at - starts.get(part, 0.0)
     bookmark_id = ctx.repo.add_bookmark(session_id, part, seconds, request.note.strip())
     _publish(ctx, session_id)
+    if request.at is None and ctx.settings.bookmark_snaps_frame:
+        _snap_with(ctx, session_id, recording, request.note)
     marked = next(b for b in ctx.sessions.get_session(session_id).bookmarks if b.id == bookmark_id)
     if request.at is None and part not in offsets(session) and session.transcript:
         # A later part still being recorded: it starts after what the meeting has so far.

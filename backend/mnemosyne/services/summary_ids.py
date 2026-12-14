@@ -1,6 +1,7 @@
 """Stable ids for the parts of a summary that are merged one by one (services/summary_doc.py):
 action items (`ActionItem.id`), decisions and open questions (`SummaryData.decision_ids` /
-`question_ids`, parallel lists like `decision_at`). Rendered as Obsidian block ids `^m-<id>`."""
+`question_ids`, parallel lists like `decision_at`), screens (`ScreenItem.id`). Rendered as
+Obsidian block ids `^m-<id>`."""
 
 from __future__ import annotations
 
@@ -39,4 +40,7 @@ def ensure_ids(data: SummaryData) -> SummaryData:
         item.id = item_id
     data.decision_ids = _fill(data.decision_ids, len(data.decisions), taken)
     data.question_ids = _fill(data.question_ids, len(data.open_questions), taken)
+    screen_ids = _fill([s.id for s in data.screens], len(data.screens), taken)
+    for screen, screen_id in zip(data.screens, screen_ids, strict=True):
+        screen.id = screen_id
     return data

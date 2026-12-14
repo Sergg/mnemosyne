@@ -42,6 +42,56 @@ class Recording(ApiModel):
     offset: float = 0.0
 
 
+VideoKind = Literal["window", "monitor", "all_monitors", "file"]  # file: attached (video_attach)
+
+
+class VideoSegment(ApiModel):
+    """One stretch of screen video (audio/video.py): a recording's video from one source. Parts
+    of a meeting are never joined for video; each segment knows where it is on the meeting's
+    timeline. A new source during a recording starts a new segment."""
+
+    id: str = Field(default_factory=lambda: uuid4().hex[:8])
+    part: int = 0
+    start: float = 0.0  # seconds from the start of its PART (by the audio)
+    offset: float = 0.0  # its place on the meeting's timeline: part offset + start
+    duration: float = 0.0
+    kind: VideoKind = "monitor"
+    label: str = ""  # "Firefox — Zoom", "DP-1", "2 monitors"
+    width: int = 0
+    height: int = 0
+    fps: float = 0.0
+    codec: str = "h264"
+    # recordings/<id>/video-<part>-<seg>.mp4[.enc]; "" in a meeting recorded elsewhere (library
+    # sync carries the metadata, never the file or its path).
+    path: str = ""
+    size: int = 0
+    created_at: datetime = Field(default_factory=datetime.now)
+
+
+KeyframeOrigin = Literal["manual", "bookmark", "suggested", "accepted"]
+
+
+class Keyframe(ApiModel):
+    """A moment of the video kept as an image (services/keyframes.py), read (OCR) and described
+    for the summary. `suggested` ones (scene changes) wait to be accepted and stay out of it."""
+
+    id: str = Field(default_factory=lambda: uuid4().hex[:8])
+    at: float  # seconds on the meeting's timeline
+    segment_id: str | None = None  # the video it was taken from
+    note: str = ""
+    origin: KeyframeOrigin = "manual"
+    image: str = ""  # "<sha256>.webp@<w>x<h>": keyframes/<session>/<sha256>.webp[.enc]
+    ocr_text: str | None = None
+    description: str | None = None
+    recognized_with: str | None = None  # "tesseract 5.3", "ollama/qwen2.5vl:7b"
+    created_at: datetime = Field(default_factory=datetime.now)
+    created_by: str = ""
+
+
+def keyframe_sha(kf: Keyframe) -> str:
+    return kf.image.split(".", 1)[0] if kf.image else ""
+
+
 def transcript_hash(segments: list[TranscriptSegment]) -> str:
     h = hashlib.sha1()
     for seg in segments:
@@ -228,6 +278,15 @@ class SummarySection(ApiModel):
     entries: list[SectionEntry] = Field(default_factory=list)
 
 
+class ScreenItem(ApiModel):
+    """What a key frame showed that mattered (the summary model says so, by the frame's id)."""
+
+    id: str = ""  # stable id across edits and re-summaries (services/summary_ids.py)
+    keyframe_id: str
+    title: str = ""
+    takeaway: str = ""
+
+
 class SummaryData(ApiModel):
     """Structured summary produced by the LLM. `summary` on the session keeps
     the markdown body for compatibility."""
@@ -258,6 +317,9 @@ class SummaryData(ApiModel):
     # The meeting type's sections (services/meeting_types.py); [] for most meetings, so the
     # records digest (exclude_defaults) of a meeting without any stays the same.
     sections: list[SummarySection] = Field(default_factory=list)
+    # What was shown on screen (key frames), in time order; [] without video, so the records
+    # digest of such a meeting stays the same.
+    screens: list[ScreenItem] = Field(default_factory=list)
     # Changed by hand (services/summary_edit.py); a new summary starts unedited, and the UI
     # asks before one replaces edits.
     edited_at: datetime | None = None
@@ -356,6 +418,10 @@ class Session(ApiModel):
     # Action items typed in the live notes (task lines with a person chip), in document order;
     # derived at each fold of the notes document (services/notes_items.py).
     notes_items: list[NotesItem] = Field(default_factory=list)
+    # Screen video of its recordings (audio/video.py) and the key frames taken from it
+    # (services/keyframes.py), in time order.
+    video_segments: list[VideoSegment] = Field(default_factory=list)
+    keyframes: list[Keyframe] = Field(default_factory=list)
 
     @computed_field  # type: ignore[prop-decorator]
     @property

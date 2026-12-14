@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 
 from .models.transcript import TranscriptSegment
 from .transcription.engine import DiarizationResult, SpeakerTurn
@@ -22,6 +23,22 @@ SCRIPT = [
     ("SPEAKER_00", 13.7, 16.0, "Who owns the mobile regression?"),
     ("SPEAKER_01", 16.2, 19.0, "Nobody yet, we should decide on Friday."),
 ]
+
+
+# Key frames in demo mode (services/keyframe_recognition.py, summarization/vision.py): the
+# e2e tests read these exact strings.
+DEMO_OCR = "Q4 roadmap\nMigration in October\nMobile regression: owner TBD"
+DEMO_DESCRIPTION = (
+    "A slide titled Q4 roadmap: the migration ships in October; the mobile regression has no "
+    "owner yet."
+)
+
+
+# The summary's screen for the first key frame shown (prompts.SCREENS_FORMAT).
+DEMO_SCREEN = {
+    "title": "Q4 roadmap",
+    "takeaway": "The migration ships in October; the mobile regression still needs an owner.",
+}
 
 
 def enabled() -> bool:
@@ -169,6 +186,8 @@ class DemoProvider:
                 reply["client_facts"] = DEMO_CLIENT_FACTS
             if sections := demo_sections(system_prompt):  # a meeting type's (meeting_types.py)
                 reply["sections"] = sections
+            if frame := re.search(r"\(frame ([0-9a-z]+)\)", system_prompt):  # key frames shown
+                reply["screens"] = [dict(DEMO_SCREEN, frame=frame.group(1))]
             return json.dumps(reply)
         if "numbered excerpts" in system_prompt:
             return "The migration ships in October [1]."

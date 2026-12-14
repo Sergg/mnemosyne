@@ -7,8 +7,11 @@ computer's user owns the same way. A pending meeting moves once nothing works on
 recording, no job: finish, transcribe, summarize, copilot...), it is transcribed (or has no
 audio) and the team is reachable: hand-off v2 (api/routes/handoff.py on the host) with the
 meeting as library sync's document (`sync_state.export_session`), one Ogg per recording with its
-part, read through `storage.crypto.plaintext` (sealed files too), and the notes' images as
-`media:<sha>` parts. `handoff_id` is the local meeting id, so a lost answer never makes two.
+part, read through `storage.crypto.plaintext` (sealed files too), the notes' images as
+`media:<sha>` parts, the key frames' images as `keyframe:<sha>` and each screen video segment as
+`video:<segment id>` (decrypted; a host that does not take video, `allow_video` off, refuses the
+move and the meeting stays here with the reason). `handoff_id` is the local meeting id, so a
+lost answer never makes two.
 
 After the move the host's copy is the only one: the local meeting is deleted once the host
 answered with its id, through the same checks as a delete from the window (records rules,
@@ -287,6 +290,8 @@ class TeamMoves:
         doc = doc.model_copy(update={"publications": [], "peer_shares": []})
         sources = self._sources(session)
         images = self._images(session_id, doc)
+        frames = self._keyframe_images(session_id, doc)
+        videos = self._videos(session)
         meta = {
             "handoff_id": session_id,
             "title": session.name,
@@ -307,7 +312,7 @@ class TeamMoves:
             "transcribed": True,
             "session": json.loads(doc.model_dump_json()),
         }
-        answer = await self._send(tm, dest, meta, sources, images)
+        answer = await self._send(tm, dest, meta, sources, images, frames, videos)
         host_id = str(answer.get("session_id") or "")
         if not host_id:
             raise MoveError(502, f"{name} did not say which meeting it made")
@@ -359,7 +364,38 @@ class TeamMoves:
             out[m.sha256] = data
         return out
 
-    async def _send(self, tm, dest, meta: dict, sources, images: dict[str, bytes]) -> dict:
+    def _keyframe_images(self, session_id: str, doc) -> dict[str, bytes]:
+        """The key frames' images (checked against their sha by `read_image`); one that is
+        missing or unreadable is left out, its key frame still goes."""
+        from ..models.session import keyframe_sha
+        from . import keyframes
+
+        out: dict[str, bytes] = {}
+        for kf in doc.keyframes or []:
+            sha = keyframe_sha(kf)
+            if not sha or sha in out:
+                continue
+            try:
+                out[sha] = keyframes.read_image(self.app, session_id, sha)[0]
+            except Exception:  # noqa: BLE001 - gone, sealed with a lost key
+                logger.info("Meeting %s: key frame %s not sent", session_id, sha[:12])
+        return out
+
+    @staticmethod
+    def _videos(session: Session) -> list[tuple[str, str]]:
+        """(segment id, path) of each screen video segment whose file is here."""
+        return [(v.id, v.path) for v in session.video_segments if v.path and Path(v.path).is_file()]
+
+    async def _send(
+        self,
+        tm,
+        dest,
+        meta: dict,
+        sources,
+        images: dict[str, bytes],
+        frames: dict[str, bytes] | None = None,
+        videos: list[tuple[str, str]] | None = None,
+    ) -> dict:
         from ..storage.crypto import plaintext_async
 
         # The host answers once the audio is saved (encoded, mixed, joined): minutes for hours.
@@ -372,6 +408,12 @@ class TeamMoves:
                 files.append((f"{source}{part}", (f"{source}{part}.ogg", handle, "audio/ogg")))
             for sha, data in images.items():
                 files.append((f"media:{sha}", (sha, data, "application/octet-stream")))
+            for sha, data in (frames or {}).items():
+                files.append((f"keyframe:{sha}", (sha, data, "application/octet-stream")))
+            for seg_id, path in videos or []:
+                plain = await stack.enter_async_context(plaintext_async(path, self.app.file_key))
+                handle = stack.enter_context(open(plain, "rb"))  # noqa: SIM115
+                files.append((f"video:{seg_id}", (f"{seg_id}.mp4", handle, "video/mp4")))
             try:
                 r = await tm.client().post(
                     f"{dest.url}/api/connections/handoff",

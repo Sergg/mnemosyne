@@ -22,6 +22,8 @@ item by id, bookmark notes, comment texts) go through the sidecar's one-off thre
   newer `updated_at` wins whole, the version is the larger, one live row per meeting;
 - peer shares (who the meeting is shared with) likewise by person (`merge_peer_shares`): the
   newer `updated_at` wins, a revoked row beats a live one at a tie;
+- key frames by id like bookmarks (the note as a text), a side without the field (an older
+  peer) changes nothing; the video segments are the origin's (metadata only, no paths);
 - the images of the notes (`media`, rows only) are a union by sha256, ours first: a blob is
   content-addressed, so there is nothing to merge, and a merge never removes one;
 - the notes' action items (`notes_items`, per id): the state fields (follow, due, issue_url,
@@ -562,6 +564,17 @@ def merge(
         m.by_id(_rows(base.assets), _rows(ours.assets), _rows(theirs.assets), "asset").values()
     )
     _merge_voices(m, out)
+    if ours.keyframes is not None and theirs.keyframes is not None:
+        out.keyframes = sorted(
+            m.by_id(
+                _rows(base.keyframes or []),
+                _rows(ours.keyframes),
+                _rows(theirs.keyframes),
+                "key frame",
+                "note",
+            ).values(),
+            key=lambda k: k.at,
+        )
 
     # The transcript as one unit.
     b_tr, o_tr, t_tr = (_dump(d.transcript) for d in (base, ours, theirs))
@@ -612,6 +625,12 @@ def _finish(
     origin = ours if ours_is_origin else theirs
     out.recordings = [r.model_copy(deep=True) for r in origin.recordings]
     out.origin_audio = origin.origin_audio
+    other = theirs if ours_is_origin else ours
+    video = origin.video_segments if origin.video_segments is not None else other.video_segments
+    out.video_segments = None if video is None else [v.model_copy(deep=True) for v in video]
+    if ours.keyframes is None or theirs.keyframes is None:  # an older peer: the other side's
+        frames = ours.keyframes if ours.keyframes is not None else theirs.keyframes
+        out.keyframes = None if frames is None else [k.model_copy(deep=True) for k in frames]
 
 
 def merge_media(ours: list[SyncMedia] | None, theirs: list[SyncMedia] | None) -> list[SyncMedia]:

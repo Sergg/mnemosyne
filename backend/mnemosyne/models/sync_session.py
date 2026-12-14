@@ -19,9 +19,11 @@ from .session import (
     AgendaItem,
     CopilotNotes,
     ExternalNotes,
+    Keyframe,
     NotesItem,
     Recording,
     SummaryData,
+    VideoSegment,
 )
 from .transcript import TranscriptSegment
 
@@ -295,6 +297,13 @@ class SyncSession(ApiModel):
     # peer): ours are kept. Merged as a union by sha256 (services/sync_merge.py); none is ever
     # removed by a merge (each machine sweeps its own unused ones).
     media: list[SyncMedia] | None = None
+    # The screen video's segments as the origin has them, `path` always "" (the video never
+    # travels; playback is proxied from the origin, api/routes/video.py). The origin's stand
+    # in a merge. None = the sender does not know the field (an older peer): ours stay.
+    video_segments: list[VideoSegment] | None = None
+    # The key frames (metadata; the images come from `GET /api/sync/keyframes/{session}/{sha}`).
+    # Merged by id three ways like bookmarks. None = an older peer: ours stay.
+    keyframes: list[Keyframe] | None = None
     # The meeting's speaker voices, label -> vector. Only the pyannote voice space: what every
     # older peer knows. Newer ones also send `speaker_voices`.
     speaker_embeddings: dict[str, list[float]] = Field(default_factory=dict)

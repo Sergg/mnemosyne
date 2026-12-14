@@ -496,6 +496,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/audio/video/{session_id}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop Only Video
+         * @description Stop recording the screen; the audio goes on.
+         */
+        post: operations["stop_only_video_api_audio_video__session_id__stop_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/audio/video/{session_id}/switch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Switch Video
+         * @description Record the screen from another source (or start video in a recording without it): the
+         *     current video segment ends, a new one starts; the audio goes on.
+         */
+        post: operations["switch_video_api_audio_video__session_id__switch_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/audio/virtual-mic": {
         parameters: {
             query?: never;
@@ -724,6 +765,27 @@ export interface paths {
          */
         put: operations["transcribe_source_api_compute_transcribe__task_id__sources__n__put"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/compute/vision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Vision
+         * @description One chat turn with pictures (key frames) with one of this computer's lent providers'
+         *     vision models.
+         */
+        post: operations["vision_api_compute_vision_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2854,6 +2916,79 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sessions/{session_id}/keyframes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Keyframes */
+        get: operations["list_keyframes_api_sessions__session_id__keyframes_get"];
+        put?: never;
+        /** Create */
+        post: operations["create_api_sessions__session_id__keyframes_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/keyframes/recognize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Recognize
+         * @description Read and describe the meeting's key frames again (all of them).
+         */
+        post: operations["recognize_api_sessions__session_id__keyframes_recognize_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/keyframes/{keyframe_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete */
+        delete: operations["delete_api_sessions__session_id__keyframes__keyframe_id__delete"];
+        options?: never;
+        head?: never;
+        /** Update */
+        patch: operations["update_api_sessions__session_id__keyframes__keyframe_id__patch"];
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/keyframes/{keyframe_id}/image": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Image */
+        get: operations["image_api_sessions__session_id__keyframes__keyframe_id__image_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sessions/{session_id}/legal-hold": {
         parameters: {
             query?: never;
@@ -3758,6 +3893,69 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sessions/{session_id}/video": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Session Video
+         * @description Delete only a meeting's screen video; the audio and key frames stay. The same rules as
+         *     deleting its audio (records period, legal hold, sealed erasure).
+         */
+        delete: operations["delete_session_video_api_sessions__session_id__video_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/video/attach": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Attach Video
+         * @description A video of this meeting (the call's own recording) as the request body, streamed to
+         *     disk (never a multipart form: that spools to /tmp, RAM here). `offset`: where it starts on
+         *     the meeting's timeline; left out, the `video_attach` job places it by its sound.
+         */
+        put: operations["attach_video_api_sessions__session_id__video_attach_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/video/{segment_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Move Video
+         * @description Move a video on the meeting's timeline (an attached file placed a little off).
+         */
+        patch: operations["move_video_api_sessions__session_id__video__segment_id__patch"];
+        trace?: never;
+    };
     "/api/settings": {
         parameters: {
             query?: never;
@@ -3877,9 +4075,9 @@ export interface paths {
         };
         /**
          * Media
-         * @description An image of a shared meeting's notes (raw WebP or JPEG bytes), for a contact whose live
-         *     share of that meeting includes the notes and whose notes show that image. 404 for anything
-         *     else, whether or not the meeting or the image exists.
+         * @description An image of a shared meeting (raw WebP or JPEG bytes), for a contact whose live share of
+         *     that meeting includes it: one the notes show, with the notes, or a key frame's, with the key
+         *     frames. 404 for anything else, whether or not the meeting or the image exists.
          */
         get: operations["media_api_share_media__session_id___sha__get"];
         put?: never;
@@ -4101,6 +4299,27 @@ export interface paths {
          * @description Who this computer is and which sync it speaks; a peer asks first in every round.
          */
         get: operations["hello_api_sync_hello_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sync/keyframes/{session_id}/{sha256}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Keyframe
+         * @description The bytes of a key frame image of a meeting (the document only carries its metadata),
+         *     for the computer that synced the meeting: as `get_media`, from services/keyframes.py.
+         */
+        get: operations["get_keyframe_api_sync_keyframes__session_id___sha256__get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -4851,6 +5070,81 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/video/doctor": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Doctor */
+        get: operations["doctor_api_video_doctor_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/video/file/{session_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Video
+         * @description Stream one video segment of a meeting (Range requests: the player seeks).
+         */
+        get: operations["get_video_api_video_file__session_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/video/remembered": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Remembered
+         * @description The sources video is recorded from without asking (never the portal's token).
+         */
+        get: operations["remembered_api_video_remembered_get"];
+        put?: never;
+        post?: never;
+        /** Forget */
+        delete: operations["forget_api_video_remembered_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/video/sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Sources */
+        get: operations["sources_api_video_sources_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/voices": {
         parameters: {
             query?: never;
@@ -5206,6 +5500,7 @@ export interface components {
             silence_stop_at: number | null;
             /** Started At */
             started_at: number;
+            video: components["schemas"]["VideoState"] | null;
         };
         /** AddCorrection */
         AddCorrection: {
@@ -6664,6 +6959,11 @@ export interface components {
             /** End */
             end?: string | null;
             /**
+             * Include Video
+             * @default false
+             */
+            include_video: boolean;
+            /**
              * Session Ids
              * @default []
              */
@@ -7147,6 +7447,70 @@ export interface components {
             /** Session Id */
             session_id: string;
         };
+        /**
+         * Keyframe
+         * @description A moment of the video kept as an image (services/keyframes.py), read (OCR) and described
+         *     for the summary. `suggested` ones (scene changes) wait to be accepted and stay out of it.
+         */
+        Keyframe: {
+            /** At */
+            at: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Created By
+             * @default
+             */
+            created_by: string;
+            /** Description */
+            description: string | null;
+            /** Id */
+            id: string;
+            /**
+             * Image
+             * @default
+             */
+            image: string;
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+            /** Ocr Text */
+            ocr_text: string | null;
+            /**
+             * Origin
+             * @default manual
+             * @enum {string}
+             */
+            origin: "manual" | "bookmark" | "suggested" | "accepted";
+            /** Recognized With */
+            recognized_with: string | null;
+            /** Segment Id */
+            segment_id: string | null;
+        };
+        /** KeyframeCreate */
+        KeyframeCreate: {
+            /** At */
+            at?: number | null;
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+        };
+        /** KeyframeUpdate */
+        KeyframeUpdate: {
+            /** Accept */
+            accept?: boolean | null;
+            /** At */
+            at?: number | null;
+            /** Note */
+            note?: string | null;
+        };
         /** LegalHoldRequest */
         LegalHoldRequest: {
             /** Reason */
@@ -7165,6 +7529,11 @@ export interface components {
             models: string[];
             /** Provider */
             provider: string;
+            /**
+             * Vision
+             * @default []
+             */
+            vision: string[];
         };
         /** LentSource */
         LentSource: {
@@ -8374,6 +8743,8 @@ export interface components {
             host_url: string;
             /** Images */
             images: string[] | null;
+            /** Keyframes */
+            keyframes: string[] | null;
             /**
              * Local Reach
              * @enum {string}
@@ -8486,6 +8857,8 @@ export interface components {
             hide_identifiers: boolean;
             /** Images */
             images?: string[] | null;
+            /** Keyframes */
+            keyframes?: string[] | null;
             /**
              * Moderate
              * @default false
@@ -8577,6 +8950,8 @@ export interface components {
             hide_identifiers: boolean;
             /** Images */
             images: string[] | null;
+            /** Keyframes */
+            keyframes: string[] | null;
             /**
              * Moderate
              * @default false
@@ -8694,6 +9069,11 @@ export interface components {
              */
             with_clip: boolean;
         };
+        /** RecognizeResponse */
+        RecognizeResponse: {
+            /** Job Id */
+            job_id: string | null;
+        };
         /**
          * Recording
          * @description One captured audio source. Sources are kept separate on disk so a later
@@ -8778,6 +9158,21 @@ export interface components {
             match: "title" | "people" | "both";
             /** Name */
             name: string;
+        };
+        /** RememberedSource */
+        RememberedSource: {
+            /**
+             * At
+             * @default
+             */
+            at: string;
+            /** Kind */
+            kind: string;
+            /**
+             * Label
+             * @default
+             */
+            label: string;
         };
         /** RemoteAccess */
         RemoteAccess: {
@@ -9069,6 +9464,52 @@ export interface components {
              */
             speakers: boolean;
         };
+        /**
+         * ScreenItem
+         * @description What a key frame showed that mattered (the summary model says so, by the frame's id).
+         */
+        "ScreenItem-Input": {
+            /**
+             * Id
+             * @default
+             */
+            id: string;
+            /** Keyframe Id */
+            keyframe_id: string;
+            /**
+             * Takeaway
+             * @default
+             */
+            takeaway: string;
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+        };
+        /**
+         * ScreenItem
+         * @description What a key frame showed that mattered (the summary model says so, by the frame's id).
+         */
+        "ScreenItem-Output": {
+            /**
+             * Id
+             * @default
+             */
+            id: string;
+            /** Keyframe Id */
+            keyframe_id: string;
+            /**
+             * Takeaway
+             * @default
+             */
+            takeaway: string;
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+        };
         /** SearchHit */
         SearchHit: {
             /** Comments */
@@ -9210,6 +9651,8 @@ export interface components {
             external_notes: components["schemas"]["ExternalNotes"][];
             /** Id */
             id: string;
+            /** Keyframes */
+            keyframes: components["schemas"]["Keyframe"][];
             /**
              * Legal Hold
              * @default
@@ -9288,6 +9731,8 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+            /** Video Segments */
+            video_segments: components["schemas"]["VideoSegment"][];
         };
         /** SessionComments */
         SessionComments: {
@@ -9406,12 +9851,22 @@ export interface components {
             created_at: string;
             /** Has Transcript */
             has_transcript: boolean;
+            /**
+             * Keyframes Bytes
+             * @default 0
+             */
+            keyframes_bytes: number;
             /** Media Bytes */
             media_bytes: number;
             /** Name */
             name: string;
             /** Session Id */
             session_id: string;
+            /**
+             * Video Bytes
+             * @default 0
+             */
+            video_bytes: number;
         };
         /** SettingsResponse */
         SettingsResponse: {
@@ -9435,6 +9890,8 @@ export interface components {
             allow_guest_notes?: boolean | null;
             /** Allow Publishing */
             allow_publishing?: boolean | null;
+            /** Allow Video */
+            allow_video?: boolean | null;
             /** Anthropic Api Key */
             anthropic_api_key?: string | null;
             /** Api Token */
@@ -9459,10 +9916,14 @@ export interface components {
             auto_transcribe?: boolean | null;
             /** Backup Dir */
             backup_dir?: string | null;
+            /** Backup Include Video */
+            backup_include_video?: boolean | null;
             /** Backup Interval Days */
             backup_interval_days?: number | null;
             /** Backup Keep */
             backup_keep?: number | null;
+            /** Bookmark Snaps Frame */
+            bookmark_snaps_frame?: boolean | null;
             /** Calendar Auto Name */
             calendar_auto_name?: boolean | null;
             /** Calendar Desktop Calendars */
@@ -9551,6 +10012,16 @@ export interface components {
             keep_awake_while_sharing?: boolean | null;
             /** Keep Sharing After Quit */
             keep_sharing_after_quit?: boolean | null;
+            /** Keyframe Auto Suggest */
+            keyframe_auto_suggest?: boolean | null;
+            /** Keyframe Describe */
+            keyframe_describe?: ("auto" | "off") | null;
+            /** Keyframe Ocr */
+            keyframe_ocr?: boolean | null;
+            /** Keyframes Prompt Chars */
+            keyframes_prompt_chars?: number | null;
+            /** Keyframes Timeout */
+            keyframes_timeout?: number | null;
             /** Kitten Weights */
             kitten_weights?: string | null;
             /** Language */
@@ -9617,6 +10088,10 @@ export interface components {
             obsidian_daily_notes?: boolean | null;
             /** Obsidian Decisions Log */
             obsidian_decisions_log?: boolean | null;
+            /** Obsidian Export Keyframes */
+            obsidian_export_keyframes?: boolean | null;
+            /** Obsidian Export Video */
+            obsidian_export_video?: boolean | null;
             /** Obsidian Include Transcript */
             obsidian_include_transcript?: boolean | null;
             /** Obsidian Link Notes */
@@ -9733,8 +10208,26 @@ export interface components {
             unload_models_after_minutes?: number | null;
             /** Use Our Servers */
             use_our_servers?: boolean | null;
+            /** Video Cursor */
+            video_cursor?: boolean | null;
+            /** Video Default */
+            video_default?: ("off" | "window" | "monitor" | "all_monitors") | null;
+            /** Video Encoder */
+            video_encoder?: ("auto" | "nvenc" | "vaapi" | "software" | "videotoolbox") | null;
+            /** Video Fps */
+            video_fps?: number | null;
+            /** Video Max Width */
+            video_max_width?: number | null;
+            /** Video Quality */
+            video_quality?: ("small" | "balanced" | "sharp") | null;
+            /** Video Remember Source */
+            video_remember_source?: boolean | null;
+            /** Video Retention Days */
+            video_retention_days?: number | null;
             /** Virtual Mic Default */
             virtual_mic_default?: boolean | null;
+            /** Vision Model */
+            vision_model?: string | null;
             /** Vllm Url */
             vllm_url?: string | null;
             /** Web Dir */
@@ -9754,6 +10247,8 @@ export interface components {
             allow_guest_notes: boolean;
             /** Allow Publishing */
             allow_publishing: boolean;
+            /** Allow Video */
+            allow_video: boolean;
             /** Anthropic Api Key */
             anthropic_api_key: string;
             /** Api Token */
@@ -9778,10 +10273,14 @@ export interface components {
             auto_transcribe: boolean;
             /** Backup Dir */
             backup_dir: string;
+            /** Backup Include Video */
+            backup_include_video: boolean;
             /** Backup Interval Days */
             backup_interval_days: number;
             /** Backup Keep */
             backup_keep: number;
+            /** Bookmark Snaps Frame */
+            bookmark_snaps_frame: boolean;
             /** Calendar Auto Name */
             calendar_auto_name: boolean;
             /** Calendar Desktop Calendars */
@@ -9879,6 +10378,19 @@ export interface components {
             keep_awake_while_sharing: boolean;
             /** Keep Sharing After Quit */
             keep_sharing_after_quit: boolean;
+            /** Keyframe Auto Suggest */
+            keyframe_auto_suggest: boolean;
+            /**
+             * Keyframe Describe
+             * @enum {string}
+             */
+            keyframe_describe: "auto" | "off";
+            /** Keyframe Ocr */
+            keyframe_ocr: boolean;
+            /** Keyframes Prompt Chars */
+            keyframes_prompt_chars: number;
+            /** Keyframes Timeout */
+            keyframes_timeout: number;
             /** Kitten Weights */
             kitten_weights: string;
             /** Language */
@@ -9945,6 +10457,10 @@ export interface components {
             obsidian_daily_notes: boolean;
             /** Obsidian Decisions Log */
             obsidian_decisions_log: boolean;
+            /** Obsidian Export Keyframes */
+            obsidian_export_keyframes: boolean;
+            /** Obsidian Export Video */
+            obsidian_export_video: boolean;
             /** Obsidian Include Transcript */
             obsidian_include_transcript: boolean;
             /** Obsidian Link Notes */
@@ -10067,8 +10583,35 @@ export interface components {
             unload_models_after_minutes: number;
             /** Use Our Servers */
             use_our_servers: boolean;
+            /** Video Cursor */
+            video_cursor: boolean;
+            /**
+             * Video Default
+             * @enum {string}
+             */
+            video_default: "off" | "window" | "monitor" | "all_monitors";
+            /**
+             * Video Encoder
+             * @enum {string}
+             */
+            video_encoder: "auto" | "nvenc" | "vaapi" | "software" | "videotoolbox";
+            /** Video Fps */
+            video_fps: number;
+            /** Video Max Width */
+            video_max_width: number;
+            /**
+             * Video Quality
+             * @enum {string}
+             */
+            video_quality: "small" | "balanced" | "sharp";
+            /** Video Remember Source */
+            video_remember_source: boolean;
+            /** Video Retention Days */
+            video_retention_days: number;
             /** Virtual Mic Default */
             virtual_mic_default: boolean;
+            /** Vision Model */
+            vision_model: string;
             /** Vllm Url */
             vllm_url: string;
             /** Web Dir */
@@ -10151,6 +10694,11 @@ export interface components {
              */
             decisions: boolean;
             /**
+             * Frames
+             * @default false
+             */
+            frames: boolean;
+            /**
              * Hide Identifiers
              * @default false
              */
@@ -10210,6 +10758,11 @@ export interface components {
              * @default true
              */
             decisions: boolean;
+            /**
+             * Frames
+             * @default false
+             */
+            frames: boolean;
             /**
              * Hide Identifiers
              * @default false
@@ -10295,6 +10848,44 @@ export interface components {
             ticks: number;
         };
         /**
+         * SharedFrame
+         * @description A key frame of the meeting's screen video, with `ShareParts.frames`. The image's bytes
+         *     come from `GET /api/share/media/<meeting id>/<sha256>`, which checks the share again.
+         *     Only frames that count (not unaccepted suggestions) and whose image the owner has.
+         */
+        SharedFrame: {
+            /** At */
+            at: number;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Ext
+             * @enum {string}
+             */
+            ext: "webp" | "jpeg";
+            /** Height */
+            height: number;
+            /** Id */
+            id: string;
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+            /**
+             * Screen Text
+             * @default
+             */
+            screen_text: string;
+            /** Sha256 */
+            sha256: string;
+            /** Width */
+            width: number;
+        };
+        /**
          * SharedMedia
          * @description An image the shared notes show (docs/plans/2026-11-04-images-tasks.md, task 11a). Only a
          *     description: the bytes come from `GET /api/share/media/<meeting id>/<sha256>`, which checks
@@ -10337,6 +10928,8 @@ export interface components {
              * @default 1
              */
             format: number;
+            /** Frames */
+            frames: components["schemas"]["SharedFrame"][];
             /** Id */
             id: string;
             /** Media */
@@ -10510,6 +11103,7 @@ export interface components {
             for_team: boolean;
             /** Session Id */
             session_id?: string | null;
+            video?: components["schemas"]["VideoRequest"] | null;
         };
         /** StartRecordingResponse */
         StartRecordingResponse: {
@@ -10522,6 +11116,7 @@ export interface components {
             recording_id: string;
             /** Session Id */
             session_id: string;
+            video: components["schemas"]["VideoState"] | null;
         };
         /** StopRecordingRequest */
         StopRecordingRequest: {
@@ -10547,6 +11142,11 @@ export interface components {
             data_dir: string;
             /** Database Bytes */
             database_bytes: number;
+            /**
+             * Keyframes Bytes
+             * @default 0
+             */
+            keyframes_bytes: number;
             /** Largest */
             largest: components["schemas"]["SessionUsage"][];
             /** Notes Media Bytes */
@@ -10557,6 +11157,16 @@ export interface components {
             retention_days: number;
             /** Sessions With Audio */
             sessions_with_audio: number;
+            /**
+             * Video Bytes
+             * @default 0
+             */
+            video_bytes: number;
+            /**
+             * Video Retention Days
+             * @default 0
+             */
+            video_retention_days: number;
         };
         /** StoredMedia */
         StoredMedia: {
@@ -10672,6 +11282,8 @@ export interface components {
             question_ids: string[];
             /** Resource Mentions */
             resource_mentions: components["schemas"]["ResourceMention"][];
+            /** Screens */
+            screens: components["schemas"]["ScreenItem-Output"][];
             /** Sections */
             sections: components["schemas"]["SummarySection"][];
             /**
@@ -10704,6 +11316,8 @@ export interface components {
             decisions?: components["schemas"]["TimedText"][];
             /** Open Questions */
             open_questions?: components["schemas"]["TimedText"][];
+            /** Screens */
+            screens?: components["schemas"]["ScreenItem-Input"][] | null;
             /** Summary */
             summary: string;
             /** Topics */
@@ -10741,6 +11355,13 @@ export interface components {
             description: string;
             /** Id */
             id: string;
+        };
+        /** SwitchVideoRequest */
+        SwitchVideoRequest: {
+            /** Kind */
+            kind?: ("window" | "monitor" | "all_monitors") | null;
+            /** Source Id */
+            source_id?: string | null;
         };
         /**
          * SyncAsset
@@ -11309,6 +11930,8 @@ export interface components {
             external_notes: components["schemas"]["ExternalNotes"][];
             /** Id */
             id: string;
+            /** Keyframes */
+            keyframes: components["schemas"]["Keyframe"][] | null;
             /** Live Flags */
             live_flags: components["schemas"]["LiveFlag"][];
             /**
@@ -11382,6 +12005,8 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+            /** Video Segments */
+            video_segments: components["schemas"]["VideoSegment"][] | null;
             /** Vv */
             vv: {
                 [key: string]: number;
@@ -12060,6 +12685,218 @@ export interface components {
             /** Reason */
             reason: string;
         };
+        /** VideoAttachResult */
+        VideoAttachResult: {
+            /** Job Id */
+            job_id: string;
+            /** Message */
+            message: string;
+        };
+        /** VideoDisplay */
+        VideoDisplay: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+        };
+        /**
+         * VideoDoctor
+         * @description What this computer can record and play (the recorder's `doctor`).
+         */
+        VideoDoctor: {
+            /**
+             * Encoders
+             * @default []
+             */
+            encoders: string[];
+            /**
+             * Error
+             * @default
+             */
+            error: string;
+            /**
+             * Kinds
+             * @default []
+             */
+            kinds: string[];
+            /**
+             * Missing
+             * @default []
+             */
+            missing: string[];
+            /**
+             * Platform
+             * @default
+             */
+            platform: string;
+            /**
+             * Playback H264
+             * @default true
+             */
+            playback_h264: boolean;
+            /**
+             * Portal
+             * @default false
+             */
+            portal: boolean;
+            /**
+             * Restore
+             * @default false
+             */
+            restore: boolean;
+            /**
+             * Team Server
+             * @default false
+             */
+            team_server: boolean;
+        };
+        /**
+         * VideoRequest
+         * @description What to record besides the audio. `kind` "off" = no video. `remember`: keep the chosen
+         *     source for next time (None = the setting). `auto`: an automatic recording, which records
+         *     video only from a remembered source (no dialog). `source_id`: a Mac display id.
+         */
+        VideoRequest: {
+            /**
+             * Auto
+             * @default false
+             */
+            auto: boolean;
+            /**
+             * Kind
+             * @default off
+             * @enum {string}
+             */
+            kind: "off" | "window" | "monitor" | "all_monitors";
+            /** Remember */
+            remember?: boolean | null;
+            /** Source Id */
+            source_id?: string | null;
+        };
+        /**
+         * VideoSegment
+         * @description One stretch of screen video (audio/video.py): a recording's video from one source. Parts
+         *     of a meeting are never joined for video; each segment knows where it is on the meeting's
+         *     timeline. A new source during a recording starts a new segment.
+         */
+        VideoSegment: {
+            /**
+             * Codec
+             * @default h264
+             */
+            codec: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Duration
+             * @default 0
+             */
+            duration: number;
+            /**
+             * Fps
+             * @default 0
+             */
+            fps: number;
+            /**
+             * Height
+             * @default 0
+             */
+            height: number;
+            /** Id */
+            id: string;
+            /**
+             * Kind
+             * @default monitor
+             * @enum {string}
+             */
+            kind: "window" | "monitor" | "all_monitors" | "file";
+            /**
+             * Label
+             * @default
+             */
+            label: string;
+            /**
+             * Offset
+             * @default 0
+             */
+            offset: number;
+            /**
+             * Part
+             * @default 0
+             */
+            part: number;
+            /**
+             * Path
+             * @default
+             */
+            path: string;
+            /**
+             * Size
+             * @default 0
+             */
+            size: number;
+            /**
+             * Start
+             * @default 0
+             */
+            start: number;
+            /**
+             * Width
+             * @default 0
+             */
+            width: number;
+        };
+        /** VideoSegmentMove */
+        VideoSegmentMove: {
+            /** Offset */
+            offset: number;
+        };
+        /** VideoSources */
+        VideoSources: {
+            /**
+             * Displays
+             * @default []
+             */
+            displays: components["schemas"]["VideoDisplay"][];
+            /** Portal */
+            portal: boolean;
+        };
+        /** VideoState */
+        VideoState: {
+            /**
+             * Code
+             * @default
+             */
+            code: string;
+            /**
+             * Kind
+             * @default
+             */
+            kind: string;
+            /**
+             * Label
+             * @default
+             */
+            label: string;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "starting" | "recording" | "lost" | "failed" | "stopped";
+            /**
+             * Warning
+             * @default
+             */
+            warning: string;
+        };
         /** VirtualMicRequest */
         VirtualMicRequest: {
             /** On */
@@ -12073,6 +12910,30 @@ export interface components {
             source_description: string | null;
             /** Supported */
             supported: boolean;
+        };
+        /** VisionRequest */
+        VisionRequest: {
+            /** Images */
+            images: string[];
+            /**
+             * Model
+             * @default
+             */
+            model: string;
+            /**
+             * Provider
+             * @default
+             */
+            provider: string;
+            /** System */
+            system: string;
+            /**
+             * Think
+             * @default false
+             */
+            think: boolean;
+            /** User */
+            user: string;
         };
         /** Voice */
         Voice: {
@@ -13124,6 +13985,72 @@ export interface operations {
             };
         };
     };
+    stop_only_video_api_audio_video__session_id__stop_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VideoState"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    switch_video_api_audio_video__session_id__switch_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SwitchVideoRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VideoState"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     virtual_mic_state_api_audio_virtual_mic_get: {
         parameters: {
             query?: never;
@@ -13502,6 +14429,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SourceReceived"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    vision_api_compute_vision_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VisionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompleteResponse"];
                 };
             };
             /** @description Validation Error */
@@ -17514,6 +18474,203 @@ export interface operations {
             };
         };
     };
+    list_keyframes_api_sessions__session_id__keyframes_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Keyframe"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_api_sessions__session_id__keyframes_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KeyframeCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Keyframe"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    recognize_api_sessions__session_id__keyframes_recognize_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecognizeResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_api_sessions__session_id__keyframes__keyframe_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+                keyframe_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_api_sessions__session_id__keyframes__keyframe_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+                keyframe_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KeyframeUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Keyframe"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    image_api_sessions__session_id__keyframes__keyframe_id__image_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+                keyframe_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     legal_hold_api_sessions__session_id__legal_hold_put: {
         parameters: {
             query?: never;
@@ -19274,6 +20431,109 @@ export interface operations {
             };
         };
     };
+    delete_session_video_api_sessions__session_id__video_delete: {
+        parameters: {
+            query?: {
+                reason?: string;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Session"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    attach_video_api_sessions__session_id__video_attach_put: {
+        parameters: {
+            query?: {
+                name?: string;
+                offset?: number | null;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VideoAttachResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    move_video_api_sessions__session_id__video__segment_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+                segment_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VideoSegmentMove"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VideoSegment"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_settings_api_settings_get: {
         parameters: {
             query?: never;
@@ -19773,6 +21033,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SyncHello"];
+                };
+            };
+        };
+    };
+    get_keyframe_api_sync_keyframes__session_id___sha256__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+                sha256: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -21004,6 +22296,130 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    doctor_api_video_doctor_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VideoDoctor"];
+                };
+            };
+        };
+    };
+    get_video_api_video_file__session_id__get: {
+        parameters: {
+            query: {
+                segment: string;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remembered_api_video_remembered_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RememberedSource"][];
+                };
+            };
+        };
+    };
+    forget_api_video_remembered_delete: {
+        parameters: {
+            query?: {
+                kind?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    sources_api_video_sources_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VideoSources"];
                 };
             };
         };

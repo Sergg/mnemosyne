@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onExternalClick } from '$lib/app/externalLink.js';
 	const PRIVACY_URL = 'https://notes.petty.services/privacy';
-	import { backendMediaUrl } from '$lib/api/backend.js';
+	import { backendMediaUrl, keyframeImageUrl } from '$lib/api/backend.js';
 	import { copyText } from '$lib/app/clipboard.js';
 	import {
 		clock,
@@ -27,6 +27,8 @@
 	// Publish a meeting (backend services/publishing.py): the choices on the left, the viewer's
 	// own rendering of the result on the right, refreshed as they change.
 	const session = $derived(sessionState.activeSession?.id === pub.dialogFor ? sessionState.activeSession : null);
+	// Key frames that may be published (a suggestion only once accepted).
+	const frames = $derived((session?.keyframes ?? []).filter((k) => k.origin !== 'suggested'));
 	const sel = $derived(pub.selection);
 	const current = $derived(pub.current);
 	const data = $derived(session?.summary_data ?? null);
@@ -214,6 +216,30 @@
 								{/each}
 							</ul>
 							<p class="mt-1.5 text-xs text-gray-500">A left-out image shows as its caption in brackets.</p>
+						</section>
+					{/if}
+
+					{#if frames.length}
+						<section aria-label="Key frames">
+							<h4 class={groupHeading}>Key frames</h4>
+							<ul class="space-y-1.5">
+								{#each frames as kf (kf.id)}
+									<li>
+										<label class="flex items-center gap-2 text-gray-300">
+											<input
+												type="checkbox"
+												class={check}
+												checked={pub.keyframeIncluded(kf.id)}
+												onchange={(e) => pub.setKeyframe(kf.id, e.currentTarget.checked)}
+											/>
+											<img src={keyframeImageUrl(session?.id ?? '', kf)} alt="" class="h-10 w-16 shrink-0 rounded bg-gray-800 object-cover" />
+											<span class="shrink-0 font-mono text-xs text-gray-500">{clock(kf.at)}</span>
+											<span class="min-w-0 flex-1 truncate text-xs {kf.note ? '' : 'text-gray-500'}">{kf.note || 'No note'}</span>
+										</label>
+									</li>
+								{/each}
+							</ul>
+							<p class="mt-1.5 text-xs text-gray-500">Only the picture and its note go out, never the text read from it.</p>
 						</section>
 					{/if}
 

@@ -92,6 +92,11 @@ PERSONAL_SETTINGS = frozenset(
         "hubspot_owner_email",
         # the owner's Obsidian vault
         *(name for name in Settings.model_fields if name.startswith("obsidian_")),
+        # the owner's screen video and key frames (docs/plans/2026-12-14-video-recording.md)
+        *(name for name in Settings.model_fields if name.startswith(("video_", "keyframe"))),
+        "vision_model",
+        "bookmark_snaps_frame",
+        "backup_include_video",
     }
 )
 

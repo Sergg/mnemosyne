@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { shortcutHint } from '$lib/app/shortcuts.js';
 	import { tick } from 'svelte';
-	import { markMoment, startRecording, stopAndTranscribe } from '$lib/app/controller.svelte.js';
+	import { markMoment, startRecording, stopAndTranscribe, takeKeyframe } from '$lib/app/controller.svelte.js';
+	import { videoState } from '$lib/stores/video.svelte.js';
 	import { setLocalOnly } from '$lib/api/backend.js';
 	import { audioReason, canChange } from '$lib/app/access.js';
 	import { syncState } from '$lib/stores/sync.svelte.js';
@@ -31,6 +32,7 @@
 	import BrowserSources from './BrowserSources.svelte';
 	import LiveTranscript from './LiveTranscript.svelte';
 	import RecordingSources from './RecordingSources.svelte';
+	import VideoChoice from './VideoChoice.svelte';
 	import NotesEditor from './NotesEditor.svelte';
 	import ObsidianExport from './ObsidianExport.svelte';
 	import MarkdownDownload from './MarkdownDownload.svelte';
@@ -331,6 +333,13 @@
 						>
 							🔖 Mark{audioState.marks ? ` · ${audioState.marks}` : ''}
 						</button>
+						{#if videoState.sessionId === audioState.activeSessionId && videoState.state?.state === 'recording'}
+							<button
+								onclick={() => void takeKeyframe()}
+								title="Keep the frame on screen now as a key frame"
+								class="rounded border border-sky-800/70 bg-sky-950/40 px-2.5 py-1 text-sm text-sky-200 hover:bg-sky-900/50"
+							>Frame</button>
+						{/if}
 						<RecordingSources />
 					</div>
 					<!-- Side by side when the content area (not the window: the sidebar takes its share) is wide;
@@ -372,6 +381,9 @@
 							<BrowserSources />
 						{:else}
 							<DeviceSelector />
+							{#if !connectionState.usesMain && !audioReason(sessionState.activeSession)}
+								<VideoChoice disabled={!!audioState.pending} />
+							{/if}
 						{/if}
 						<AudioControls
 							disabledReason={audioReason(sessionState.activeSession)}

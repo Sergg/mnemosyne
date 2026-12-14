@@ -78,5 +78,25 @@ class RetryingProvider:
             self._delays,
         )
 
+    # Vision (provider.py VisionProvider): every provider wrapped here has it.
+    async def vision_models(self) -> list[str]:
+        return await self.inner.vision_models()
+
+    async def complete_vision(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        images: list[bytes],
+        model: str,
+        think: bool = False,
+    ) -> str:
+        return await with_retries(
+            lambda: self.inner.complete_vision(
+                system_prompt, user_prompt, images, model, think=think
+            ),
+            f"{self.name} {model}",
+            self._delays,
+        )
+
     def __getattr__(self, item):
         return getattr(self.inner, item)

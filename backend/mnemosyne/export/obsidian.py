@@ -86,6 +86,13 @@ class ObsidianExporter:
         self.parts = parts
         self.block_ids = block_ids
         self.transcript_style = None  # templates.TranscriptStyle; None: every line, timed
+        # The vault export's copies of the screen video's key frames and segments
+        # (export/video.py): key frame id -> file in attachments/ (also for the summary's
+        # screens), the "## Key frames" entries, [(file, caption)] for "## Video". None / []:
+        # the sections are not written (a markdown download).
+        self.keyframe_file: Callable[[str], str | None] | None = None
+        self.keyframes: list | None = None
+        self.videos: list[tuple[str, str]] | None = None
 
     def render(self, session: Session, resources: list[str] | None = None) -> str:
         from ..services.assets import vault_body
@@ -133,6 +140,9 @@ class ObsidianExporter:
             parts=self.parts,
             block_ids=self.block_ids,
             transcript_style=self.transcript_style,
+            keyframes=self.keyframes,
+            keyframe_file=self.keyframe_file,
+            videos=self.videos,
         )
         if self.redact:  # the summary, notes, action items and the rest
             from ..summarization.privacy import redact_identifiers

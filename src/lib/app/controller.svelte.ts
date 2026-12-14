@@ -5,6 +5,7 @@
 import { consentMove, leaveTeam, queueMove } from '$lib/api/local.js';
 import {
   addBookmark,
+  addKeyframe,
   exportToObsidian,
   getActiveRecordings,
   keepRecording,
@@ -52,7 +53,10 @@ import { contactsState } from '$lib/stores/contacts.svelte.js';
 import { syncState } from '$lib/stores/sync.svelte.js';
 import { updateState } from '$lib/stores/update.svelte.js';
 import { wsState } from '$lib/stores/websocket.svelte.js';
-import type { BackendEvent, MovedMeeting, RecoveredRecording, SatelliteRecording } from '$lib/types/index.js';
+import { playerState } from '$lib/stores/player.svelte.js';
+import { MAC_SCREEN_SETTINGS, videoState } from '$lib/stores/video.svelte.js';
+import { openLink } from '$lib/app/externalLink.js';
+import type { BackendEvent, MovedMeeting, RecoveredRecording, SatelliteRecording, VideoState } from '$lib/types/index.js';
 
 // ---- navigation ----------------------------------------------------------------
 
@@ -90,7 +94,9 @@ export function switchLibrary(library: Library): boolean {
   return true;
 }
 
-export async function startRecording(fresh = false, consent?: Consent) {
+/** `auto`: started by auto-record (a meeting app, the calendar): video, when on by default, is
+ * recorded only from a remembered source, never with the system's dialog. */
+export async function startRecording(fresh = false, consent?: Consent, auto = false) {
   if (audioState.pending) return; // a click already on its way
   // Where this recording goes (the Record menu, else the default for the library shown). A team
   // destination is followed in the library it needs: a recording made on this computer is on this
@@ -111,7 +117,7 @@ export async function startRecording(fresh = false, consent?: Consent) {
   // A team destination follows the HOST's rule for consent, whichever backend the window is on.
   const asks = consentRequiredFor(destination, connectionState.consentRequired, teamMemberState.hostConsentRequired);
   if (asks && !consent) {
-    uiState.consentAsk = { fresh }; // ConsentDialog asks, then comes back here
+    uiState.consentAsk = auto ? { fresh, auto } : { fresh }; // ConsentDialog asks, then comes back here
     return;
   }
   // A computer that uses a main computer records through its own backend, never the main one's.
@@ -145,8 +151,15 @@ export async function startRecording(fresh = false, consent?: Consent) {
     if (!sessionState.activeSession) return;
     const sessionId = sessionState.activeSession.id;
     const forTeam = destination === 'team-here';
-    const res = await audioState.startRecording(sessionId, consent, forTeam);
+    // Screen video beside the audio (never from a browser: it records no video).
+    if (!audioState.inBrowser) await videoState.loadDoctor();
+    const video = audioState.inBrowser ? null : videoState.request(auto);
+    const res = await audioState.startRecording(sessionId, consent, forTeam, video);
     if (res) {
+      if (video) {
+        videoState.follow(sessionId, res.video);
+        announceVideo(res.video, true);
+      }
       transcriptState.startLive(sessionId);
       const note = res.live_job_id ? 'Recording started, live transcript on' : 'Recording started';
       toastState.info(forTeam ? `${note}. It moves to ${teamMemberState.teamName} once transcribed` : note);
@@ -361,6 +374,7 @@ async function resumeActiveRecording() {
   const [active] = await getActiveRecordings().catch(() => []);
   if (!active || audioState.isRecording) return;
   audioState.resume(active.session_id, active.started_at, active.device_ids, active.problems);
+  videoState.follow(active.session_id, active.video ?? null);
   audioState.silenceStopAt = active.silence_stop_at ? active.silence_stop_at * 1000 : null;
   // The sources line names the devices: a fresh window has not loaded them yet.
   if (!audioState.devices.length) void audioState.loadDevices();
@@ -505,6 +519,7 @@ export async function restartCapture() {
     return;
   }
   transcriptState.continueLive(elapsed);
+  if (audioState.activeSessionId) void videoState.refresh(audioState.activeSessionId); // the video goes on from the same source
   toastState.success('Recording again; what was recorded so far is saved');
 }
 
@@ -583,6 +598,90 @@ export async function markMoment() {
   }
 }
 
+/** Keep a key frame: while recording, the frame on screen now (Frame button, palette, tray,
+ * `mnemosyne --keyframe`); in a meeting with video, the frame at the playback position. */
+export async function takeKeyframe(at?: number, note = '') {
+  const open = sessionState.activeSession;
+  const recordingId = audioState.isRecording && !audioState.satellite ? audioState.activeSessionId : null;
+  let sessionId: string;
+  let when: number | undefined;
+  if (at !== undefined && open) {
+    sessionId = open.id;
+    when = at;
+  } else if (recordingId) {
+    if (videoState.sessionId !== recordingId || !videoState.active) {
+      toastState.info('No video is being recorded');
+      return;
+    }
+    sessionId = recordingId;
+  } else if (open && open.video_segments?.length) {
+    sessionId = open.id;
+    when = playerState.meetingTime;
+  } else {
+    toastState.info('Key frames need a meeting with video');
+    return;
+  }
+  try {
+    const kf = await addKeyframe(sessionId, when, note);
+    const m = Math.floor(kf.at / 60);
+    toastState.success(`Frame kept at ${m}:${String(Math.floor(kf.at % 60)).padStart(2, '0')}`);
+    if (sessionState.activeSession?.id === sessionId) void sessionState.refreshActive();
+  } catch (e) {
+    toastState.error(e instanceof Error ? e.message.replace(/^\d+: /, '') : 'Could not keep the frame');
+  }
+}
+
+/** Record the screen from another source during the recording (or start video in one without it). */
+export async function switchVideoSource(kind?: Parameters<typeof videoState.switchSource>[0], sourceId?: string) {
+  try {
+    const state = await videoState.switchSource(kind, sourceId);
+    if (state) announceVideo(state, true);
+  } catch (e) {
+    toastState.error(e instanceof Error ? e.message.replace(/^\d+: /, '') : 'Could not change the video source');
+  }
+}
+
+export async function stopVideoOnly() {
+  try {
+    await videoState.stop();
+    toastState.info('Video stopped; the audio goes on');
+  } catch (e) {
+    toastState.error(e instanceof Error ? e.message.replace(/^\d+: /, '') : 'Could not stop the video');
+  }
+}
+
+/** Say what happened to the recording's video, without blocking: a source to choose, a lost
+ * source, a refusal. `started`: the answer to a start or switch (its "starting" is not news). */
+function announceVideo(state: VideoState | null | undefined, started = false) {
+  if (!state) return;
+  if (state.state === 'failed') {
+    if (state.code === 'not_remembered') {
+      toastState.show('Video is not recorded — choose a source', 'info', 30_000, {
+        label: 'Choose',
+        run: () => void switchVideoSource()
+      });
+    } else if (state.code === 'permission') {
+      toastState.show(state.reason || 'Mnemosyne may not record the screen', 'error', 30_000, {
+        label: 'Open System Settings',
+        run: () => void openLink(MAC_SCREEN_SETTINGS)
+      });
+    } else if (state.code !== 'cancelled' || !started) {
+      toastState.show(`Video: ${state.reason || 'it could not start'}. The audio is recorded.`, 'error', 15_000);
+    } else {
+      toastState.info('No video: the choice was cancelled. The audio is recorded.');
+    }
+  } else if (state.state === 'lost') {
+    toastState.show(`${state.reason || 'The video source went away'}. The audio goes on.`, 'error', 30_000, {
+      label: 'Choose another source',
+      run: () => void switchVideoSource()
+    });
+    notifyDesktop('Video stopped', `${state.reason || 'The video source went away'}. The audio goes on.`);
+  } else if (state.state === 'recording' && !started && state.warning) {
+    toastState.show(state.warning, 'info', 15_000);
+  }
+}
+videoState.onChange = (state) => announceVideo(state);
+
 export async function exportActive() {
   if (!sessionState.activeSession) return;
   try {
@@ -659,7 +758,7 @@ export async function loadAutoRecordSettings() {
 
 async function autoStart(started: { by: 'app' | 'calendar'; app?: string; uid?: string; end?: string }, why: string) {
   if (audioState.isRecording) return;
-  await startRecording(true);
+  await startRecording(true, undefined, true);
   if (audioState.isRecording) {
     autoRecordState.started = started;
     appGoneAt = null;
@@ -832,6 +931,12 @@ export async function handleRemoteAction(action: string) {
     await markMoment();
     return;
   }
+  if (action === 'keyframe') {
+    // `mnemosyne --keyframe --note "..."`: the shell keeps the note until asked once.
+    const note = (await invokeShell<string | null>('take_keyframe_note')) ?? '';
+    await takeKeyframe(undefined, note);
+    return;
+  }
   if (action === 'quit-requested') {
     if (audioState.isRecording) uiState.quitAsk = true;
     else await invokeShell('quit_app'); // it stopped meanwhile
@@ -1002,6 +1107,7 @@ function onConnected(): () => void {
   void import('./smoke.js').then((m) => m.runSmokeTest());
   calendarState.start();
   audioState.listenForLevels();
+  videoState.listen();
   // A recording is saved by a `finish` job after Stop answered (encoding and mixing). The open
   // meeting was shown from Stop's answer, without the saved audio: reload it, or Transcribe
   // stays hidden until the meeting is opened again (auto_transcribe off).
@@ -1009,6 +1115,20 @@ function onConnected(): () => void {
     if (job.kind !== 'finish' || !job.session_id) return;
     if (sessionState.activeSession?.id === job.session_id) sessionState.refreshActive();
     sessionState.loadSessions();
+  });
+  // A video file put beside a meeting: show it, and say where it went on the timeline.
+  jobsState.onComplete((job) => {
+    if (job.kind !== 'video_attach' || !job.session_id) return;
+    if (sessionState.activeSession?.id === job.session_id) sessionState.refreshActive();
+    const r = job.result as { offset?: number; matched?: boolean } | undefined;
+    if (r?.offset === undefined) return;
+    const at = `${Math.floor(r.offset / 60)}:${String(Math.floor(r.offset % 60)).padStart(2, '0')}`;
+    toastState.success(r.matched ? `Video attached at ${at}, matched by its sound` : `Video attached at ${at}`);
+  });
+  // Key frames read and described: the open meeting shows the text.
+  jobsState.onComplete((job) => {
+    if (job.kind !== 'keyframes' || !job.session_id) return;
+    if (sessionState.activeSession?.id === job.session_id) sessionState.refreshActive();
   });
   jobsState.onComplete((job) => {
     if (job.kind !== 'summarize' || !job.session_id) return;
@@ -1061,7 +1181,7 @@ function onConnected(): () => void {
       followBackendStop(msg);
       return;
     }
-    if (msg.type === 'bookmarks' || msg.type === 'assets' || msg.type === 'notes') {
+    if (msg.type === 'bookmarks' || msg.type === 'assets' || msg.type === 'notes' || msg.type === 'keyframes') {
       // 'notes': the live notes were folded into Session.notes (search, the plain-text editor);
       // where a notes comment is now ("changed", "detached") comes from that fold.
       if (sessionState.activeSession?.id === msg.session_id) sessionState.refreshActive();
@@ -1078,6 +1198,10 @@ function onConnected(): () => void {
       for (const r of msg.recovered ?? []) announceRecovered(r);
       void checkRecordingStillRunning();
       void resumeActiveRecording();
+      // A recording that went on while we were away: its video may have changed meanwhile.
+      if (audioState.isRecording && audioState.activeSessionId && !audioState.satellite) {
+        void videoState.refresh(audioState.activeSessionId);
+      }
       return;
     }
     if (msg.type === 'recovered') {
@@ -1116,11 +1240,21 @@ function onConnected(): () => void {
     sessionState.loadSessions();
     // Keep the open session's status (footer, badges) in step without a refetch.
     const active = sessionState.activeSession;
-    if (active && active.id === msg.session_id && msg.status !== 'deleted' && msg.status !== 'audio_deleted') {
+    if (
+      active &&
+      active.id === msg.session_id &&
+      msg.status !== 'deleted' &&
+      msg.status !== 'audio_deleted' &&
+      msg.status !== 'video_deleted' &&
+      msg.status !== 'video_attached'
+    ) {
       active.status = msg.status;
     }
     if (
-      (msg.status === 'audio_deleted' || msg.changed === 'summary') &&
+      (msg.status === 'audio_deleted' ||
+        msg.status === 'video_deleted' ||
+        msg.status === 'video_attached' ||
+        msg.changed === 'summary') &&
       sessionState.activeSession?.id === msg.session_id
     ) {
       sessionState.refreshActive();

@@ -74,6 +74,13 @@ export interface Quote {
   end: number;
   clip: ClipRef | null;
 }
+export interface Frame {
+  /** The `id` of its ImageRef in `Manifest.images`. */
+  image: string;
+  /** Seconds on the meeting's timeline. */
+  at: number;
+  caption: string;
+}
 export interface Manifest {
   format: 1;
   id: string;
@@ -93,6 +100,8 @@ export interface Manifest {
   notes: string | null;
   /** The images the notes show; absent from a publication without any. */
   images?: ImageRef[];
+  /** Key frames of the screen video, each an image of `images`; absent from a publication without any. */
+  frames?: Frame[];
   quotes: Quote[];
   /** The owner's public keys for live updates (hex); absent from a publication that is not live. */
   live?: { sign: string; box: string };

@@ -62,6 +62,10 @@ class AppContext:
     active_recordings: dict[str, RecordingSession] = field(default_factory=dict)
     startup_problems: list[str] = field(default_factory=list)  # shown by the app
     starting: set[str] = field(default_factory=set)  # sessions whose recording is starting
+    # Keyframe recognition waiting per meeting (services/keyframes.py): session id -> job id.
+    keyframe_jobs: dict = field(default_factory=dict)
+    # Key frames read while recording, for the live copilot's next update: session id -> list.
+    copilot_frames: dict = field(default_factory=dict)
     echo: EchoCancelManager = field(default_factory=EchoCancelManager)
     _retention_task: asyncio.Task | None = None
     _digest_task: asyncio.Task | None = None
@@ -342,6 +346,13 @@ class AppContext:
 
         return derive(self.master_key, "files") if self.master_key else None
 
+    @property
+    def video_sources(self):
+        """Remembered screen video sources (audio/video.py)."""
+        from ..audio.video import Remembered
+
+        return Remembered(self.settings.video_sources_path)
+
     @classmethod
     def build(cls, settings: Settings, keystore: Any = None) -> AppContext:
         from ..storage.crypto import derive, key_check, system_keystore
@@ -409,10 +420,10 @@ class AppContext:
             ),
         )
 
-        def seal_erasure(session_id: str, by: str, reason: str, log) -> None:
+        def seal_erasure(session_id: str, by: str, reason: str, log, files=None) -> None:
             from ..services.records import seal_erasure as seal_the_erasure
 
-            seal_the_erasure(ctx, session_id, by=by, reason=reason, deletion=log)
+            seal_the_erasure(ctx, session_id, by=by, reason=reason, deletion=log, files=files)
 
         # Audio is deleted only after the erasure is sealed (services/records.py seal_erasure).
         ctx.storage.before_erase = seal_erasure
@@ -607,6 +618,23 @@ class AppContext:
                 )
             except Exception:
                 logger.exception("Audio retention pass failed")
+            try:  # the screen video may go sooner than the audio (video_retention_days)
+                video_days = self.settings.video_retention_days
+                if video_days > 0:
+                    from ..services.records import protected_ids
+
+                    keep = self.busy_sessions() | protected_ids(self)
+                    done = await asyncio.to_thread(self.storage.cleanup_video, video_days, keep)
+                    for u in done.sessions:
+                        self.bus.publish(
+                            {
+                                "type": "session",
+                                "session_id": u.session_id,
+                                "status": "video_deleted",
+                            }
+                        )
+            except Exception:
+                logger.exception("Video retention pass failed")
             try:
                 from ..services.publishing import sweep_expired
 

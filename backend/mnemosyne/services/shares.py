@@ -27,6 +27,7 @@ from ..models.shared_meeting import (
     Contribution,
     ContributionBatch,
     ContributionResult,
+    SharedFrame,
     SharedMedia,
     SharedMeeting,
     SharedOwner,
@@ -35,7 +36,7 @@ from ..models.shared_meeting import (
 )
 from ..models.sync_session import SyncComment
 from ..summarization.privacy import redact_contacts, redact_identifiers, redact_transcript
-from . import comments, contacts, item_flags, notes_media, shared_notes
+from . import comments, contacts, item_flags, keyframes, notes_media, shared_notes
 from .person import PersonKeys
 
 if TYPE_CHECKING:
@@ -63,10 +64,12 @@ def _redact(text: str) -> str:
     return redact_contacts(redact_identifiers(text)) if text else text
 
 
-def _summary_data(data: SummaryData | None, parts: ShareParts, text) -> SummaryData | None:
+def _summary_data(
+    data: SummaryData | None, parts: ShareParts, text, frame_ids: set[str] = frozenset()
+) -> SummaryData | None:
     """The chosen sections of the summary, with their stable ids, and nothing else: no model or
     provider, no source hash, no drafted follow-up, no client facts, no edit trail, no issue
-    links on items."""
+    links on items. "On screen" items only with the key frames, for the frames shared."""
     if data is None:
         return None
     kept = SummaryData(style=data.style)
@@ -90,6 +93,12 @@ def _summary_data(data: SummaryData | None, parts: ShareParts, text) -> SummaryD
         ]
     if parts.chapters:
         kept.chapters = [c.model_copy(update={"title": text(c.title)}) for c in data.chapters]
+    if parts.frames:
+        kept.screens = [
+            s.model_copy(update={"title": text(s.title), "takeaway": text(s.takeaway)})
+            for s in data.screens
+            if s.keyframe_id in frame_ids
+        ]
     return kept
 
 
@@ -141,6 +150,51 @@ def _media(app: AppContext, session_id: str, notes: str) -> list[SharedMedia]:
             continue
         out.append(SharedMedia(sha256=sha, ext=ext, width=width, height=height, size=row["size"]))
     return out
+
+
+# Keyframe.image: "<sha256>.<ext>@<w>x<h>" (0x0 when the size could not be read).
+_FRAME_IMAGE = re.compile(r"^([0-9a-f]{64})\.(webp|jpeg)@([0-9]{1,5})x([0-9]{1,5})$")
+
+
+def _frames(app: AppContext, session: Session, text) -> list[SharedFrame]:
+    """The key frames that count (suggestions only once accepted) whose image is here, in time
+    order. Their texts follow "hide identifiers" like the summary's."""
+    from .keyframe_recognition import counted
+
+    out = []
+    for kf in session.keyframes:
+        if not counted(kf) or not kf.image:
+            continue
+        m = _FRAME_IMAGE.match(kf.image)
+        if m is None:
+            continue
+        sha, ext, width, height = m[1], m[2], int(m[3]), int(m[4])
+        if keyframes.image_path(app, session.id, sha) is None:
+            continue
+        out.append(
+            SharedFrame(
+                id=kf.id,
+                at=kf.at,
+                note=text(kf.note),
+                description=text(kf.description or ""),
+                screen_text=text(kf.ocr_text or ""),
+                sha256=sha,
+                ext=ext,
+                width=width,
+                height=height,
+            )
+        )
+    return out
+
+
+def shared_frame_shas(app: AppContext, session_id: str, parts: ShareParts) -> set[str]:
+    """The images of key frames a share with these parts includes (for the media route)."""
+    if not parts.frames:
+        return set()
+    session = app.repo.get(session_id)
+    if session is None:
+        return set()
+    return {f.sha256 for f in _frames(app, session, lambda v: v)}
 
 
 def _shared_with(app: AppContext, session_id: str) -> list[str]:
@@ -204,6 +258,7 @@ def build_shared_meeting(app: AppContext, session_id: str, person: str) -> Share
         doc = app.repo.notes_doc(session_id)
         if doc and doc["snapshot"] is not None:
             notes_doc = base64.b64encode(bytes(doc["snapshot"])).decode("ascii")
+    frames = _frames(app, session, text) if parts.frames else []
 
     owner = SharedOwner(person=app.person.public_hex, name=contacts.display_name(app))
     sm = SharedMeeting(
@@ -214,13 +269,14 @@ def build_shared_meeting(app: AppContext, session_id: str, person: str) -> Share
         owner=owner,
         parts=parts,
         summary=text(session.summary) if parts.summary else "",
-        summary_data=_summary_data(session.summary_data, parts, text),
+        summary_data=_summary_data(session.summary_data, parts, text, {f.id for f in frames}),
         attendees=[text(a) for a in session.attendees] if parts.attendees else [],
         participants=[text(p) for p in session.participants] if parts.attendees else [],
         transcript=transcript,
         notes=notes,
         notes_doc=notes_doc,
         media=media,
+        frames=frames,
         comments=_comments(app, session_id, parts, owner.name),
         shared_with=_shared_with(app, session_id),
     )

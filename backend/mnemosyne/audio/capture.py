@@ -145,6 +145,14 @@ class RecordingSession:
     silence: Any = None
     silence_stop_at: float | None = None
     keep_seconds: float | None = None
+    # Screen video (audio/video.py): the segment recording now, every segment of this recording
+    # (a new source is a new one), what was asked for (a restart asks again), whether to remember
+    # the source (None = the setting) and the portal's newest restore token.
+    video: Any = None
+    video_segments: list = field(default_factory=list)
+    video_request: Any = None
+    video_remember: bool | None = None
+    video_token: str = ""
 
 
 def list_devices() -> list[AudioDevice]:
@@ -326,8 +334,11 @@ async def _terminate(rec: RecordingProcess) -> None:
 
 
 async def stop_capture(session: RecordingSession) -> None:
-    """Stop every recorder now (the click is the end of the recording). Idempotent."""
-    await asyncio.gather(*(_terminate(rec) for rec in session.processes))
+    """Stop every recorder now (the click is the end of the recording), the video's too.
+    Idempotent."""
+    from .video import stop_all
+
+    await asyncio.gather(*(_terminate(rec) for rec in session.processes), stop_all(session))
     session.is_recording = False
 
 

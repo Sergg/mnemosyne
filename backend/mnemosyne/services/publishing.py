@@ -42,8 +42,8 @@ from ..models.publication import (
     PublicationSelection,
     QuoteSpan,
 )
-from ..models.session import Session
-from . import clips, history, live_publications, notes_media, ours
+from ..models.session import Session, keyframe_sha
+from . import clips, history, keyframes, live_publications, notes_media, ours
 from . import pub_live_format as plf
 from . import publication_format as pf
 from .notes_chips import image_lines, plain_notes
@@ -58,6 +58,9 @@ logger = logging.getLogger(__name__)
 MAX_HOST_DAYS = 365
 TOMBSTONE_DAYS = 30
 CLIP_MIME = "audio/ogg"
+# Keyframe.image: "<sha256>.<ext>@<w>x<h>" (0x0 when the size could not be read).
+_FRAME_IMAGE = re.compile(r"^([0-9a-f]{64})\.(webp|jpeg)@([0-9]{1,5})x([0-9]{1,5})$")
+
 # A publication's images are kept in the row's `clip_blobs` next to the clips', under this prefix
 # and the image's plain hash (a clip's key is a quote span, never this).
 IMAGE_PREFIX = "image:"
@@ -354,6 +357,13 @@ def build_content(
         content["notes"], shown = _notes_text(notes, sel, text)
         if shown:  # only when there are some: a publication without images digests as it did
             content["images"] = shown
+    frames, frame_images = _frames(session, sel, text)
+    if frames:  # the same: without key frames the content is what it always was
+        content["frames"] = frames
+        have = {i["id"] for i in content.get("images", [])}
+        extra = [i for i in frame_images if i["id"] not in have]
+        if extra:
+            content["images"] = [*content.get("images", []), *extra]
     if data is not None:
         if sel.decisions:
             content["decisions"] = [
@@ -441,6 +451,34 @@ def build_content(
     return content, specs
 
 
+def _frames(
+    session: Session, sel: PublicationSelection, text
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The chosen key frames ({image, at, caption}, in time order) and their images ({id, ext,
+    width, height}, each once). Only frames that count (an unaccepted suggestion never goes
+    out) and have an image. The caption is the frame's note, redacted; text read off the screen
+    and descriptions never go out (they may hold what the redaction hides)."""
+    if not sel.keyframes:
+        return [], []
+    from .keyframe_recognition import counted
+
+    chosen = set(sel.keyframes)
+    frames: list[dict[str, Any]] = []
+    images: dict[str, dict[str, Any]] = {}
+    for kf in sorted(session.keyframes, key=lambda k: k.at):
+        if kf.id not in chosen or not counted(kf):
+            continue
+        m = _FRAME_IMAGE.match(kf.image or "")
+        if m is None:
+            continue
+        sha = m[1]
+        frames.append(
+            {"image": sha, "at": round(kf.at, 2), "caption": text(" ".join(kf.note.split()))}
+        )
+        images.setdefault(sha, {"id": sha, "ext": m[2], "width": int(m[3]), "height": int(m[4])})
+    return frames, list(images.values())
+
+
 def _escape_caption(caption: str) -> str:
     return re.sub(r"([\\\[\]])", r"\\\1", " ".join(caption.split()))
 
@@ -524,6 +562,7 @@ def build_manifest(
     refs = clip_refs or {}
     images = image_refs or {}
     shown = content.pop("images", [])
+    frames = [f for f in content.pop("frames", []) if f["image"] in images]
     for q in content["quotes"]:
         q["clip"] = refs.get(q["id"])
     manifest = pf.Manifest(
@@ -532,6 +571,7 @@ def build_manifest(
         published_at=_iso(published_at or _now()),
         expires_at=_iso(expires_at) if expires_at else None,
         images=[images[i["id"]] for i in shown if i["id"] in images],
+        frames=frames,
         live=live,
         **content,
     )
@@ -560,16 +600,28 @@ def preview(app: AppContext, session: Session, selection: PublicationSelection) 
                 "mime": CLIP_MIME,
             }
     content, _ = build_content(app, session, selection)
+    # A key frame's picture previews through the key frames route (unless the notes show it too).
+    in_notes = set(notes_media.values_in(_own_notes(app, session)))
+    in_notes = {v[:64] for v in in_notes}
+    frame_ids = {keyframe_sha(k): k.id for k in session.keyframes if k.image}
+
+    def preview_url(sha: str) -> str:
+        if sha not in in_notes and sha in frame_ids:
+            return f"/api/sessions/{session.id}/keyframes/{frame_ids[sha]}/image"
+        return f"/api/sessions/{session.id}/notes/media/{sha}"
+
     out["images"] = [
         {
             "id": i["id"],
             "width": i["width"],
             "height": i["height"],
             "mime": notes_media.MEDIA_TYPES[i["ext"]],
-            "preview_url": f"/api/sessions/{session.id}/notes/media/{i['id']}",
+            "preview_url": preview_url(i["id"]),
         }
         for i in content.get("images", [])
     ]
+    if content.get("frames"):
+        out["frames"] = content["frames"]
     return out
 
 
@@ -972,7 +1024,7 @@ def check_request(app: AppContext, session: Session, sel: PublicationSelection) 
         reusable = (row or {}).get("clip_blobs", {})
         if any(s["with_clip"] and s["key"] not in reusable for s in specs):
             require_local_audio(app, session)
-    if sel.notes:
+    if sel.notes or sel.keyframes:
         content, _ = build_content(app, session, sel)
         reusable_images = {
             k[len(IMAGE_PREFIX) :]
@@ -988,7 +1040,11 @@ def require_images(
     """PublishError when an image the notes show here (`content["images"]`) is neither among
     the `reusable` hashes (already in the publication) nor stored on this computer."""
     for item in content.get("images", []):
-        if item["id"] not in reusable and notes_media.path(app, session.id, item["id"]) is None:
+        if (
+            item["id"] not in reusable
+            and notes_media.path(app, session.id, item["id"]) is None
+            and keyframes.image_path(app, session.id, item["id"]) is None
+        ):
             raise PublishError(
                 "An image of the notes is not on this computer yet; "
                 "leave it out of the publication, or try again once it has arrived"
@@ -996,9 +1052,17 @@ def require_images(
 
 
 async def read_image(app: AppContext, session: Session, sha: str) -> bytes:
-    """The stored bytes of one of the notes' images (decrypted), checked against its hash."""
+    """The stored bytes of one of the notes' images or of a key frame's (decrypted), checked
+    against its hash."""
+
+    def read() -> bytes:
+        try:
+            return notes_media.read(app, session.id, sha)
+        except FileNotFoundError:
+            return keyframes.read_image(app, session.id, sha)[0]
+
     try:
-        data = await asyncio.to_thread(notes_media.read, app, session.id, sha)
+        data = await asyncio.to_thread(read)
     except FileNotFoundError as e:
         raise PublishError(
             "An image of the notes is not on this computer yet; "

@@ -15,6 +15,22 @@ class PlayerState {
    */
   wanted = $state(false);
 
+  /** Where the playing file starts on the meeting's timeline: 0 for the mixed audio (the joined
+   * timeline), a part's offset when one recording's own file is chosen. */
+  offset = $state(0);
+  /** The playback rate, for followers (the screen video). */
+  rate = $state(1);
+
+  /** The playback position on the meeting's timeline (the transcript's, the video's). */
+  get meetingTime(): number {
+    return this.offset + this.currentTime;
+  }
+
+  /** Seek to a time on the meeting's timeline. */
+  seekMeeting(t: number, play = true) {
+    this.seek(Math.max(0, t - this.offset), play);
+  }
+
   /** Pause when playback reaches this time (a speaker sample); null = play on. */
   stopAt: number | null = null;
 
@@ -77,6 +93,8 @@ class PlayerState {
     this.playing = false;
     this.available = false;
     this.wanted = false;
+    this.offset = 0;
+    this.rate = 1;
     this.pending = null;
   }
 }

@@ -19,7 +19,7 @@ from collections.abc import Awaitable, Callable
 
 import httpx
 
-from .provider import summarize_user_prompt
+from .provider import b64, summarize_user_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -158,3 +158,39 @@ class PeerProvider:
 
     async def summarize(self, transcript: str, model: str, system_prompt: str) -> str:
         return await self.complete(system_prompt, summarize_user_prompt(transcript), model)
+
+    async def vision_models(self) -> list[str]:
+        """The other computer's lent models that take images (its catalog's `vision`)."""
+        return [f"{p['provider']}/{m}" for p in await self.catalog() for m in p.get("vision", [])]
+
+    async def complete_vision(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        images: list[bytes],
+        model: str,
+        think: bool = False,
+    ) -> str:
+        """Describe pictures with the other computer's vision model (POST /api/compute/vision)."""
+        if not self._catalog:
+            await self.catalog()
+        provider, name = self.split_model(model)
+        body = {
+            "provider": provider,
+            "model": name,
+            "system": system_prompt,
+            "user": user_prompt,
+            "images": [b64(i) for i in images],
+            "think": think,
+        }
+        try:
+            async with await self._connect() as client:
+                r = await client.post("/api/compute/vision", json=body, timeout=COMPLETE_TIMEOUT)
+                r.raise_for_status()
+                return str(r.json().get("text") or "")
+        except httpx.HTTPStatusError as e:
+            raise PeerComputeError(f"{self.peer_name}: {detail_of(e)}") from e
+        except httpx.HTTPError as e:
+            raise PeerUnavailable(
+                f"{self.peer_name} did not answer: {e or type(e).__name__}"
+            ) from e

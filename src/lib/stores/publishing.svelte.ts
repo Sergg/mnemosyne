@@ -328,6 +328,20 @@ export class PublishingState {
 		this.setQuotes(this.selection.quotes.map((x) => (quoteKey(x) === k ? { ...x, with_clip: withClip } : x)));
 	}
 
+	/** Whether this key frame goes into the publication (`keyframes` null = none). */
+	keyframeIncluded(id: string): boolean {
+		return (this.selection?.keyframes ?? []).includes(id);
+	}
+
+	/** Tick or untick a key frame; none ticked = null (the default: no frames). */
+	setKeyframe(id: string, on: boolean) {
+		if (!this.selection) return;
+		const chosen = new Set(this.selection.keyframes ?? []);
+		if (on) chosen.add(id);
+		else chosen.delete(id);
+		this.set({ keyframes: chosen.size ? [...chosen] : null });
+	}
+
 	/** Tick or untick one of the notes' images; `images` is null while all of them are in. */
 	setImage(sha256: string, on: boolean) {
 		if (!this.selection) return;

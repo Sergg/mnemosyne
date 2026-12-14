@@ -920,6 +920,7 @@ const ACTION_EVENT: &str = "tray-action";
 struct TrayState {
     toggle: MenuItem<Wry>,
     mark: MenuItem<Wry>,
+    keyframe: MenuItem<Wry>,
 }
 
 /// An action requested on the command line of the *first* launch; the UI asks for
@@ -933,10 +934,37 @@ fn action_from_args<I: IntoIterator<Item = S>, S: AsRef<str>>(args: I) -> Option
             "--start" => return Some("start-record"),
             "--stop" => return Some("stop-record"),
             "--mark" => return Some("mark"),
+            "--keyframe" => return Some("keyframe"),
             _ => {}
         }
     }
     None
+}
+
+/// The note of `mnemosyne --keyframe --note "..."` (or `--note=...`): kept until the UI takes it
+/// with `take_keyframe_note` when it keeps the frame.
+fn note_from_args<I: IntoIterator<Item = S>, S: AsRef<str>>(args: I) -> Option<String> {
+    let mut args = args.into_iter();
+    while let Some(a) = args.next() {
+        let a = a.as_ref();
+        let value = if a == "--note" {
+            args.next().map(|v| v.as_ref().to_string())
+        } else {
+            a.strip_prefix("--note=").map(str::to_string)
+        };
+        if let Some(v) = value.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) {
+            return Some(v.chars().take(500).collect());
+        }
+    }
+    None
+}
+
+/// The note given with the last `--keyframe` (note_from_args), until the UI takes it.
+struct KeyframeNote(Mutex<Option<String>>);
+
+#[tauri::command]
+fn take_keyframe_note(state: tauri::State<'_, KeyframeNote>) -> Option<String> {
+    state.0.lock().unwrap().take()
 }
 
 fn show_main_window(app: &AppHandle) {
@@ -1026,6 +1054,8 @@ fn set_recording_state(app: AppHandle, recording: bool) -> Result<(), String> {
             .set_text(if recording { "Stop recording" } else { "Start recording" })
             .map_err(|e| e.to_string())?;
         state.mark.set_enabled(recording).map_err(|e| e.to_string())?;
+        // The UI says so when the recording has no video.
+        state.keyframe.set_enabled(recording).map_err(|e| e.to_string())?;
     }
     if let Some(tray) = app.tray_by_id("main") {
         let _ = tray.set_tooltip(Some(if recording {
@@ -1153,6 +1183,8 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let toggle = MenuItem::with_id(app, "toggle", "Start recording", true, None::<&str>)?;
     // Marks a moment of the recording as important (also `mnemosyne --mark`); off otherwise.
     let mark = MenuItem::with_id(app, "mark", "Mark this moment", false, None::<&str>)?;
+    // Keeps the screen video's frame now as a key frame (also `mnemosyne --keyframe`).
+    let keyframe = MenuItem::with_id(app, "keyframe", "Key frame", false, None::<&str>)?;
     let show = MenuItem::with_id(app, "show", "Show Mnemosyne", true, None::<&str>)?;
     // The window stopped repainting (frames.rs): a new X window, without a restart.
     #[cfg(target_os = "linux")]
@@ -1162,7 +1194,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let virtual_mic = MenuItem::with_id(app, "virtual-mic", "Virtual mic", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
-    let mut items: Vec<&dyn tauri::menu::IsMenuItem<Wry>> = vec![&toggle, &mark, &show];
+    let mut items: Vec<&dyn tauri::menu::IsMenuItem<Wry>> = vec![&toggle, &mark, &keyframe, &show];
     #[cfg(target_os = "linux")]
     items.push(&virtual_mic);
     #[cfg(target_os = "linux")]
@@ -1180,6 +1212,9 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             "mark" => {
                 let _ = app.emit(ACTION_EVENT, "mark");
             }
+            "keyframe" => {
+                let _ = app.emit(ACTION_EVENT, "keyframe");
+            }
             "show" => show_main_window(app),
             #[cfg(target_os = "linux")]
             "redraw" => frames::redraw(app),
@@ -1191,7 +1226,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         builder = builder.icon(icon.clone());
     }
     builder.build(app)?;
-    app.manage(TrayState { toggle, mark });
+    app.manage(TrayState { toggle, mark, keyframe });
     #[cfg(target_os = "linux")]
     {
         app.manage(virtual_mic::TrayItem(virtual_mic));
@@ -1231,6 +1266,11 @@ pub fn run() {
             match action_from_args(argv.iter()) {
                 Some(action) => {
                     info!("Remote action from second launch: {action}");
+                    if action == "keyframe" {
+                        if let Some(state) = app.try_state::<KeyframeNote>() {
+                            *state.0.lock().unwrap() = note_from_args(argv.iter());
+                        }
+                    }
                     let _ = app.emit(ACTION_EVENT, action);
                 }
                 None => show_main_window(app),
@@ -1268,11 +1308,13 @@ pub fn run() {
         .manage(LaunchAction(Mutex::new(
             action_from_args(std::env::args().skip(1)).map(str::to_string),
         )))
+        .manage(KeyframeNote(Mutex::new(note_from_args(std::env::args().skip(1)))))
         .invoke_handler(tauri::generate_handler![
             set_recording_state,
             quit_app,
             hide_window,
             take_launch_action,
+            take_keyframe_note,
             show_window,
             restart_app,
             can_self_update,
@@ -1405,7 +1447,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::action_from_args;
+    use super::{action_from_args, note_from_args};
 
     #[test]
     fn parses_remote_actions() {
@@ -1413,7 +1455,18 @@ mod tests {
         assert_eq!(action_from_args(["--start"]), Some("start-record"));
         assert_eq!(action_from_args(["x", "--stop", "--toggle"]), Some("stop-record"));
         assert_eq!(action_from_args(["mnemosyne", "--mark"]), Some("mark"));
+        assert_eq!(action_from_args(["mnemosyne", "--keyframe", "--note", "x"]), Some("keyframe"));
         assert_eq!(action_from_args(["mnemosyne"]), None);
         assert_eq!(action_from_args(Vec::<String>::new()), None);
+    }
+
+    #[test]
+    fn parses_the_keyframe_note() {
+        let note = note_from_args(["mnemosyne", "--keyframe", "--note", " the plan "]);
+        assert_eq!(note.as_deref(), Some("the plan"));
+        assert_eq!(note_from_args(["--keyframe", "--note=roadmap"]).as_deref(), Some("roadmap"));
+        assert_eq!(note_from_args(["--keyframe", "--note"]), None);
+        assert_eq!(note_from_args(["--keyframe", "--note", "  "]), None);
+        assert_eq!(note_from_args(["--keyframe"]), None);
     }
 }

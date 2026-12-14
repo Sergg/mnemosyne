@@ -9,7 +9,8 @@
 	let dir = $state('');
 	let interval = $state(0);
 	let keep = $state(3);
-	let saved = $state({ dir: '', interval: 0, keep: 3 });
+	let saved = $state({ dir: '', interval: 0, keep: 3, video: false });
+	let includeVideo = $state(false);
 	let progress = $state<number | null>(null); // a backup being made
 	let busy = $state(false);
 
@@ -41,7 +42,8 @@
 			dir = settings.values.backup_dir ?? '';
 			interval = settings.values.backup_interval_days ?? 0;
 			keep = settings.values.backup_keep ?? 3;
-			saved = { dir, interval, keep };
+			includeVideo = settings.values.backup_include_video ?? false;
+			saved = { dir, interval, keep, video: includeVideo };
 		} catch (e) {
 			toastState.error(e instanceof Error ? e.message : 'Could not read backups');
 		}
@@ -51,12 +53,19 @@
 		load();
 	});
 
-	const changed = $derived(dir !== saved.dir || interval !== saved.interval || keep !== saved.keep);
+	const changed = $derived(
+		dir !== saved.dir || interval !== saved.interval || keep !== saved.keep || includeVideo !== saved.video
+	);
 
 	async function save() {
 		busy = true;
 		try {
-			await updateSettings({ backup_dir: dir.trim(), backup_interval_days: interval, backup_keep: Math.max(1, Math.floor(keep)) });
+			await updateSettings({
+				backup_dir: dir.trim(),
+				backup_interval_days: interval,
+				backup_keep: Math.max(1, Math.floor(keep)),
+				backup_include_video: includeVideo
+			});
 			await load();
 			toastState.success('Backup settings saved');
 		} catch (e) {
@@ -174,6 +183,10 @@
 				{progress !== null ? `Backing up… ${Math.round(progress * 100)}%` : 'Back up now'}
 			</button>
 		</div>
+		<label class="mt-2 flex items-center gap-2">
+			<input type="checkbox" bind:checked={includeVideo} disabled={busy} class="rounded border-gray-600 bg-gray-800" />
+			<span class="text-sm text-gray-300">Include screen video (much larger backups)</span>
+		</label>
 		<p class="text-[11px] text-gray-600 mt-1">
 			Automatic backups are skipped while recording; older ones beyond the number to keep are removed.
 		</p>

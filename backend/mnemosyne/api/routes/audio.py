@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import os
 import re
 import shutil
 import sys
@@ -29,6 +30,7 @@ from ...audio.levels import Level, SelfTestResult, sample_level, self_test
 from ...audio.mixer import mix_audio_files
 from ...audio.silence_watch import SilenceWatch, wall_clock_stop
 from ...audio.streams import CaptureApp
+from ...audio.video import VideoRequest, VideoState, save_segments, start_video, state_of
 from ...models.base import ApiModel
 from ...models.session import (
     DEFAULT_SESSION_NAME,
@@ -40,7 +42,7 @@ from ...models.session import (
 from ...models.transcript import TranscriptSegment
 from ...services import guest_notes, history
 from ...services.copilot import copilot_runner
-from ...services.encryption import seal_session_audio
+from ...services.encryption import seal_session_media
 from ...services.origin import audio_elsewhere, is_foreign, origin_name, require_local_audio
 from ...services.parts import add_part, next_part, part_start, recording_clock
 from ...services.pipeline import live_transcribe, transcribe_session
@@ -65,6 +67,8 @@ class StartRecordingRequest(ApiModel):
     # Recorded here for the team this computer is in: the meeting moves there once its work is
     # done (services/team_move.py). Nothing else about the recording changes.
     for_team: bool = False
+    # Screen video besides the audio (audio/video.py); None or kind "off" = none.
+    video: VideoRequest | None = None
 
 
 class StartBrowserRecordingRequest(ApiModel):
@@ -100,6 +104,9 @@ class StartRecordingResponse(ApiModel):
     live_job_id: str | None = None
     message: str
     clock: PartClock | None = None
+    # The screen video's state when one was asked for: "starting" while the person still
+    # chooses the source (then `video_state` events), "failed" with the reason.
+    video: VideoState | None = None
 
 
 class StopRecordingRequest(ApiModel):
@@ -285,11 +292,13 @@ async def start(request: StartRecordingRequest, ctx: AppContext = Depends(get_ct
         raise HTTPException(status_code=400, detail="No devices selected")
     if request.for_team:
         _check_for_team(ctx, request.session_id)
+    video = request.video if request.video is not None and request.video.kind != "off" else None
     started = await _start(
         ctx,
         request.session_id,
-        lambda session: begin_recording(ctx, session, request.device_ids),
+        lambda session: begin_recording(ctx, session, request.device_ids, video=video),
         request.consent,
+        video=video is not None,
     )
     if request.for_team:
         _queue_for_team(ctx, started.session_id)
@@ -343,17 +352,26 @@ def consent_required(ctx: AppContext) -> bool:
     return ctx.settings.require_consent
 
 
-def log_consent(ctx: AppContext, session_id: str, consent: str, part: int | None = None) -> None:
+def log_consent(
+    ctx: AppContext, session_id: str, consent: str, part: int | None = None, video: bool = False
+) -> None:
     """How the people in a meeting agreed to be recorded, in its history (and so in its record,
-    and wherever the meeting travels)."""
+    and wherever the meeting travels). `video`: the screen was recorded too."""
     from ... import access
 
     who = access.principal()
-    history.log(ctx, session_id, "consent", part, consent=consent, by=who.name if who else "")
+    extra = {"video": True} if video else {}
+    history.log(
+        ctx, session_id, "consent", part, consent=consent, by=who.name if who else "", **extra
+    )
 
 
 async def _start(
-    ctx: AppContext, session_id: str | None, begin, consent: str | None = None
+    ctx: AppContext,
+    session_id: str | None,
+    begin,
+    consent: str | None = None,
+    video: bool = False,
 ) -> StartRecordingResponse:
     if consent is None and consent_required(ctx):
         raise HTTPException(
@@ -384,7 +402,9 @@ async def _start(
         started = await begin(session)
         if consent is not None:
             recording = ctx.active_recordings.get(session.id)
-            log_consent(ctx, session.id, consent, recording.part if recording else None)
+            log_consent(
+                ctx, session.id, consent, recording.part if recording else None, video=video
+            )
         return started
     finally:
         ctx.starting.discard(session.id)
@@ -415,7 +435,11 @@ async def begin_recording(
     keep_notes: bool = False,
     browser: StartBrowserRecordingRequest | None = None,
     by_device: str | None = None,
+    video: VideoRequest | None = None,
+    carry: tuple[bool | None, str] | None = None,
 ) -> StartRecordingResponse:
+    """`video`: also record the screen; `carry`: (remember, restore token) of the recording a
+    restart replaces, so its video goes on from the same source without asking."""
     output_dir = ctx.settings.recordings_dir / session.id
     if browser is not None:
         recording = await asyncio.to_thread(
@@ -493,12 +517,20 @@ async def begin_recording(
             ctx.type_suggestions.pop(session.id, None)
             ctx.jobs.submit("type_suggest", suggest_runner(ctx, session.id), session.id)
 
+    video_state = None
+    if video is not None and browser is None:
+        if carry is not None:
+            recording.video_remember, recording.video_token = carry
+        # After the audio, and never in its way: a refusal is only the video's state.
+        video_state = await start_video(ctx, session.id, recording, video)
+
     return StartRecordingResponse(
         session_id=session.id,
         recording_id=recording.session_id,
         live_job_id=live_job_id,
         message=f"Recording started from {len(recording.processes)} device(s)",
         clock=recording_clock(ctx, session.id),
+        video=video_state,
     )
 
 
@@ -545,6 +577,7 @@ async def stop_active(
         **({"kept_seconds": round(recording.keep_seconds, 1)} if recording.keep_seconds else {}),
     )
     guest_notes.recording_stopped(ctx, session_id)  # a live guest room ends some hours later
+    ctx.copilot_frames.pop(session_id, None)  # frames for a copilot that stopped with it
     task = ctx.level_tasks.pop(session_id, None)
     if task is not None:
         task.cancel()
@@ -630,7 +663,19 @@ def _finish_recording(ctx: AppContext, session_id: str, recording, want_transcri
             sources=[r.device_name for r in recordings],
         )
         job.update("Saving", progress=0.9)
-        await asyncio.to_thread(seal_session_audio, ctx, session_id)
+        saved: list = []
+        if recording.video_segments:
+            job.update("Saving the video", progress=0.85)
+            saved = await save_segments(ctx, session_id, recording, recordings[0].part, offset)
+            from ...services.keyframes import link_segments
+
+            link_segments(ctx, session_id, saved)
+        await asyncio.to_thread(seal_session_media, ctx, session_id)
+        if recording.video_segments and saved:
+            from ...services.keyframe_suggest import submit as suggest_frames
+
+            # After sealing: the job reads the segments' final (maybe `.enc`) files.
+            suggest_frames(ctx, session_id, [v.id for v in saved])  # keyframe_auto_suggest
         ctx.sessions.set_status(session_id, SessionStatus.CREATED)
         from ...services.recovery import manifest_path
 
@@ -663,6 +708,10 @@ async def restart(session_id: str, ctx: AppContext = Depends(get_ctx)):
         )
     ids = [p.device_id for p in recording.processes]
     names = dict(recording.node_names)
+    # Only video that is still being recorded goes on (not one stopped by hand or lost).
+    live_video = recording.video is not None and recording.video.state in ("recording", "starting")
+    video = recording.video_request if live_video else None
+    carry = (recording.video_remember, recording.video_token)
     job, _ = await stop_active(ctx, session_id, transcribe=False, reason="capture_restart")
     saved = await ctx.jobs.wait(job.id)  # the next part starts where this one ends
     if saved is not None and saved.status != "completed":
@@ -685,7 +734,7 @@ async def restart(session_id: str, ctx: AppContext = Depends(get_ctx)):
     if not ids:
         raise HTTPException(status_code=400, detail="None of the recording's devices is there")
     session = ctx.sessions.get_session(session_id)
-    return await begin_recording(ctx, session, ids, keep_notes=True)
+    return await begin_recording(ctx, session, ids, keep_notes=True, video=video, carry=carry)
 
 
 class RecordingStatus(ApiModel):
@@ -715,6 +764,7 @@ class ActiveRecording(ApiModel):
     # No speech for a while: the recording stops at this unix time unless someone speaks or it
     # is kept (POST /api/audio/keep/{id}). None while not warned.
     silence_stop_at: float | None = None
+    video: VideoState | None = None  # the screen video, when one was asked for
 
 
 def _sees(ctx: AppContext, session_id: str) -> bool:
@@ -749,6 +799,7 @@ async def active(ctx: AppContext = Depends(get_ctx)):
                 problems={str(d): state for d, state in recording.problems.items()},
                 clock=recording_clock(ctx, session_id),
                 silence_stop_at=recording.silence_stop_at,
+                video=state_of(recording),
             )
         )
     return out
@@ -775,6 +826,64 @@ async def keep_recording(session_id: str, ctx: AppContext = Depends(get_ctx)):
     return KeepRecordingResponse(session_id=session_id, kept=True)
 
 
+class SwitchVideoRequest(ApiModel):
+    kind: Literal["window", "monitor", "all_monitors"] | None = None  # None = the same kind
+    source_id: str | None = None  # a Mac display
+
+
+def _recording_to_control(ctx: AppContext, session_id: str):
+    recording = ctx.active_recordings.get(session_id)
+    if recording is None or not recording.is_recording or not _sees(ctx, session_id):
+        raise HTTPException(status_code=404, detail="No active recording for this session")
+    ctx.repo._check_write(session_id)
+    if is_browser(recording):
+        raise HTTPException(status_code=400, detail="A browser recording records no video")
+    return recording
+
+
+@router.post("/video/{session_id}/switch", response_model=VideoState)
+async def switch_video(
+    session_id: str, request: SwitchVideoRequest, ctx: AppContext = Depends(get_ctx)
+):
+    """Record the screen from another source (or start video in a recording without it): the
+    current video segment ends, a new one starts; the audio goes on."""
+    from ...audio.video import stop_video
+
+    recording = _recording_to_control(ctx, session_id)
+    before = recording.video_request
+    kind = request.kind or (before.kind if before is not None else None) or "monitor"
+    remember = before.remember if before is not None else None
+    await stop_video(recording.video)
+    recording.video = None
+    history.log(ctx, session_id, "video_switched", recording.part, source_kind=kind)
+    state = await start_video(
+        ctx,
+        session_id,
+        recording,
+        VideoRequest(kind=kind, remember=remember, source_id=request.source_id),
+        fresh=request.source_id is None,
+    )
+    assert state is not None
+    return state
+
+
+@router.post("/video/{session_id}/stop", response_model=VideoState)
+async def stop_only_video(session_id: str, ctx: AppContext = Depends(get_ctx)):
+    """Stop recording the screen; the audio goes on."""
+    from ...audio.video import stop_video
+
+    recording = _recording_to_control(ctx, session_id)
+    vp = recording.video
+    if vp is None:
+        raise HTTPException(status_code=404, detail="No video is being recorded")
+    await stop_video(vp)
+    recording.video = None
+    vp.state = "stopped"
+    history.log(ctx, session_id, "video_stopped_by_hand", recording.part)
+    ctx.bus.publish({"type": "video_state", "session_id": session_id, **vp.as_state().model_dump()})
+    return vp.as_state()
+
+
 @router.get("/status/{session_id}", response_model=RecordingStatus)
 async def status(session_id: str, ctx: AppContext = Depends(get_ctx)):
     recording = ctx.active_recordings.get(session_id)
@@ -798,6 +907,7 @@ _MEDIA_TYPES = {
     ".m4a": "audio/mp4",
     ".flac": "audio/flac",
     ".webm": "audio/webm",
+    ".mp4": "video/mp4",  # the screen video (api/routes/video.py)
 }
 
 
@@ -829,9 +939,18 @@ PROXY_HEADERS = ("content-type", "content-length", "content-range", "accept-rang
 PROXY_CONNECT_TIMEOUT = 3.0
 
 
-async def _proxy_audio(ctx: AppContext, session: Session, request: Request, recording: str | None):
+async def _proxy_audio(
+    ctx: AppContext,
+    session: Session,
+    request: Request,
+    recording: str | None,
+    *,
+    path: str | None = None,
+    params: dict | None = None,
+):
     """A meeting recorded on another computer: stream its audio from there (ranges included)
-    when it answers, else say where the audio is."""
+    when it answers, else say where the audio is. `path`/`params`: another of its files (the
+    video, api/routes/video.py)."""
     import httpx
 
     from ...services.sync_peers import ensure_dialed
@@ -848,11 +967,12 @@ async def _proxy_audio(ctx: AppContext, session: Session, request: Request, reco
         raise offline from None
     client = ctx.sync.client_for(peer)
     headers = {"Range": request.headers["range"]} if "range" in request.headers else {}
-    params = {"recording": recording} if recording else None
+    if params is None:
+        params = {"recording": recording} if recording else None
     try:
         req = client.build_request(
             "GET",
-            f"/api/audio/file/{session.id}",
+            path or f"/api/audio/file/{session.id}",
             params=params,
             headers=headers,
             timeout=httpx.Timeout(60.0, connect=PROXY_CONNECT_TIMEOUT),
@@ -993,13 +1113,14 @@ async def _import_new(
         ctx.sessions.set_status(session.id, SessionStatus.ERROR)
         raise HTTPException(status_code=400, detail=f"Could not decode audio: {e}") from e
 
+    video_src, saved = await _split_video(ctx, saved)
     ctx.sessions.set_audio(
         session.id,
         str(mixed),
         [Recording(source="import", device_id=-1, device_name=original.name, path=str(saved))],
     )
     seconds = await asyncio.to_thread(history.measure, Path(mixed), None)  # before sealing
-    await asyncio.to_thread(seal_session_audio, ctx, session.id)
+    await asyncio.to_thread(seal_session_media, ctx, session.id)
     ctx.sessions.set_status(session.id, SessionStatus.CREATED)
     history.log(
         ctx,
@@ -1011,6 +1132,7 @@ async def _import_new(
         seconds=round(seconds, 1) if seconds is not None else None,
     )
     await _note_synthetic(ctx, session.id, saved, 0, original.name)
+    _attach_imported_video(ctx, session.id, video_src, saved, original.name, 0)
 
     job_id = None
     if transcribe:
@@ -1021,6 +1143,37 @@ async def _import_new(
         job_id=job_id,
         will_transcribe=transcribe,
         message=f"Imported {original.name}",
+    )
+
+
+async def _split_video(ctx: AppContext, saved: Path) -> tuple[Path | None, Path]:
+    """An imported file with a picture: (the original, kept for the `video_attach` job, and its
+    sound alone, the recording). Without a picture, or on a team server: (None, saved)."""
+    from ...services import video_attach
+
+    if saved.suffix.lower() not in video_attach.EXTENSIONS or video_attach.team_refusal(
+        ctx.settings
+    ):
+        return None, saved
+    if not await asyncio.to_thread(video_attach.has_video, saved):
+        return None, saved
+    sound = await asyncio.to_thread(video_attach.audio_only, saved)
+    if sound is None:
+        return saved, saved  # the original stays the recording; the job copies its picture
+    hidden = saved.with_name("." + saved.name + ".video")
+    os.replace(saved, hidden)  # not a recording any more: only the job reads it, then removes it
+    return hidden, sound
+
+
+def _attach_imported_video(
+    ctx: AppContext, session_id: str, src: Path | None, recording: Path, name: str, part: int
+) -> None:
+    if src is None:
+        return
+    from ...services import video_attach
+
+    video_attach.submit(
+        ctx, session_id, src, name, part=part, remove_src=src != recording, match_sound=False
     )
 
 
@@ -1101,6 +1254,7 @@ async def _import_part(ctx: AppContext, session_id: str, file, original: Path, t
         saved.unlink(missing_ok=True)
         raise HTTPException(status_code=400, detail=f"Could not decode audio: {e}") from e
     had_transcript = bool(session.transcript)
+    video_src, saved = await _split_video(ctx, saved)
     recording = Recording(source="import", device_id=-1, device_name=original.name, path=str(saved))
     seconds = await asyncio.to_thread(history.measure, Path(mixed), None)
     offset = await add_part(ctx, session_id, part, [recording], mixed)
@@ -1114,7 +1268,8 @@ async def _import_part(ctx: AppContext, session_id: str, file, original: Path, t
         seconds=round(seconds, 1) if seconds is not None else None,
     )
     await _note_synthetic(ctx, session_id, saved, recording.part, original.name)
-    await asyncio.to_thread(seal_session_audio, ctx, session_id)
+    await asyncio.to_thread(seal_session_media, ctx, session_id)
+    _attach_imported_video(ctx, session_id, video_src, saved, original.name, recording.part)
 
     job_id = None
     if transcribe:

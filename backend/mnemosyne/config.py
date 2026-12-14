@@ -510,6 +510,36 @@ class Settings(BaseSettings):
     shared_in_digest: bool = False
     shared_in_obsidian: bool = False
 
+    # Video of the screen with each recording (docs/plans/2026-12-14-video-recording.md, the
+    # recorder is mnemosyne/screen, the backend side audio/video.py). video_default: "off" |
+    # "window" | "monitor" | "all_monitors". With video_remember_source the chosen source is used
+    # again without asking (the portal's restore token, <data_dir>/video_sources.json); an
+    # automatic recording records video only from a remembered source.
+    video_default: Literal["off", "window", "monitor", "all_monitors"] = "off"
+    video_remember_source: bool = True
+    video_fps: int = 10  # 5, 10, 15 or 30
+    video_max_width: int = 0  # 0 = 1920 for one source, 3840 for all monitors
+    video_quality: Literal["small", "balanced", "sharp"] = "balanced"
+    video_encoder: Literal["auto", "nvenc", "vaapi", "software", "videotoolbox"] = "auto"
+    video_cursor: bool = True
+    # Days before a meeting's video is deleted (its audio stays); 0 = as long as its audio.
+    video_retention_days: int = 0
+    # Key frames: read the text on them (OCR) and describe them with a vision model ("auto" =
+    # when one is available, "off"); vision_model is "<provider>/<model>", "" = the first vision
+    # model of the summary's provider.
+    keyframe_ocr: bool = True
+    keyframe_describe: Literal["auto", "off"] = "auto"
+    vision_model: str = ""
+    keyframe_auto_suggest: bool = False  # suggest frames where the slide changes, after a stop
+    bookmark_snaps_frame: bool = True  # a bookmark while video records also takes a key frame
+    keyframes_timeout: int = 300  # seconds a summary waits for the key frames to be read
+    keyframes_prompt_chars: int = 8000  # how much of them the summary prompt gets
+    obsidian_export_video: bool = False  # copy the video (with its part's audio) into the vault
+    obsidian_export_keyframes: bool = True  # key frames as images in the note
+    backup_include_video: bool = False  # backups carry the video too (they grow a lot)
+    # A computer hosting a team takes members' videos when they move a meeting there.
+    allow_video: bool = True
+
     @field_validator("publish_default_expiry_days")
     @classmethod
     def _clamp_expiry(cls, v: int) -> int:
@@ -558,6 +588,17 @@ class Settings(BaseSettings):
     def notes_media_dir(self) -> Path:
         """Images in the meetings' notes, a folder per meeting (services/notes_media.py)."""
         return self.data_dir / "notes_media"
+
+    @property
+    def keyframes_dir(self) -> Path:
+        """Key frames of the meetings' video, a folder per meeting (services/keyframes.py). Kept
+        when the meeting's audio and video are deleted, like the images in the notes."""
+        return self.data_dir / "keyframes"
+
+    @property
+    def video_sources_path(self) -> Path:
+        """Remembered video sources (audio/video.py `Remembered`)."""
+        return self.data_dir / "video_sources.json"
 
     @property
     def voices_dir(self) -> Path:

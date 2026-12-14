@@ -4,7 +4,7 @@ import logging
 
 import httpx
 
-from .provider import summarize_user_prompt
+from .provider import b64, summarize_user_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +18,7 @@ class OllamaProvider:
 
     def __init__(self, base_url: str = DEFAULT_URL):
         self.base_url = base_url.rstrip("/")
+        self._capabilities: dict[str, list[str]] = {}  # model -> /api/show "capabilities"
 
     # Families that are embedding-only and can't do chat
     EMBEDDING_FAMILIES = {
@@ -56,12 +57,46 @@ class OllamaProvider:
         self, system_prompt: str, user_prompt: str, model: str, think: bool = True
     ) -> str:
         """One chat turn: system + user message, returns the assistant text."""
+        return await self._chat(
+            model, [{"role": "user", "content": user_prompt}], system_prompt, think
+        )
+
+    async def vision_models(self) -> list[str]:
+        """The chat models whose /api/show lists the "vision" capability (asked once each)."""
+        models = await self.list_models()
+        out = []
+        async with httpx.AsyncClient(timeout=10) as client:
+            for name in models:
+                caps = self._capabilities.get(name)
+                if caps is None:
+                    try:
+                        resp = await client.post(f"{self.base_url}/api/show", json={"model": name})
+                        resp.raise_for_status()
+                        caps = list(resp.json().get("capabilities") or [])
+                    except Exception as e:  # noqa: BLE001 - asked again next time
+                        logger.info("Ollama capabilities of %s not read: %s", name, e)
+                        continue
+                    self._capabilities[name] = caps
+                if "vision" in caps:
+                    out.append(name)
+        return out
+
+    async def complete_vision(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        images: list[bytes],
+        model: str,
+        think: bool = False,
+    ) -> str:
+        """One chat turn whose user message carries the images (base64 in `images`)."""
+        message = {"role": "user", "content": user_prompt, "images": [b64(i) for i in images]}
+        return await self._chat(model, [message], system_prompt, think)
+
+    async def _chat(self, model: str, messages: list[dict], system_prompt: str, think: bool) -> str:
         body = {
             "model": model,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
+            "messages": [{"role": "system", "content": system_prompt}, *messages],
             "stream": False,
         }
         async with httpx.AsyncClient(timeout=300) as client:

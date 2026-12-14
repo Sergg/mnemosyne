@@ -20,7 +20,7 @@ from pydantic import Field
 
 from .. import access
 from ..models.base import ApiModel
-from ..models.session import ActionItem, Chapter, ClientFact, Session, SummaryData
+from ..models.session import ActionItem, Chapter, ClientFact, ScreenItem, Session, SummaryData
 from . import history, summary_doc
 from .summary_ids import ensure_ids
 
@@ -44,6 +44,8 @@ class SummaryEdit(ApiModel):
     action_items: list[ActionItem] = Field(default_factory=list)
     chapters: list[Chapter] = Field(default_factory=list)
     client_facts: list[ClientFact] = Field(default_factory=list)
+    # What was shown on screen (key frames); None (an older client): left as they are.
+    screens: list[ScreenItem] | None = None
 
 
 def _texts(items: list[TimedText]) -> tuple[list[str], list[float | None], list[str]]:
@@ -62,9 +64,12 @@ def _topics(topics: list[str]) -> list[str]:
     return out
 
 
-def apply_edit(data: SummaryData | None, edit: SummaryEdit, by: str) -> SummaryData:
+def apply_edit(
+    data: SummaryData | None, edit: SummaryEdit, by: str, frame_ids: list[str] | None = None
+) -> SummaryData:
     """The summary data after `edit`; what the edit does not cover (style, model, source
-    fingerprint, follow-up draft) stays."""
+    fingerprint, follow-up draft) stays. Screens must name one of `frame_ids` (the meeting's
+    key frames) or a frame a screen named before."""
     linked = {a.id: a.task_id for a in data.action_items if a.id and a.task_id} if data else {}
     data = data.model_copy(deep=True) if data else SummaryData(style="manual")
     data.topics = _topics(edit.topics)
@@ -95,6 +100,13 @@ def apply_edit(data: SummaryData | None, edit: SummaryEdit, by: str) -> SummaryD
     data.client_facts = [
         f.model_copy(update={"text": f.text.strip()}) for f in edit.client_facts if f.text.strip()
     ]
+    if edit.screens is not None:
+        frames = {k.keyframe_id for k in data.screens} | set(frame_ids or [])
+        data.screens = [
+            s.model_copy(update={"title": s.title.strip(), "takeaway": s.takeaway.strip()})
+            for s in edit.screens
+            if s.keyframe_id in frames
+        ]
     data.edited_at = datetime.now()
     data.edited_by = by
     return data
@@ -107,7 +119,7 @@ def edit_summary(app: AppContext, session_id: str, edit: SummaryEdit) -> Session
         return None
     who = access.principal()
     by = who.name if who else ""
-    data = apply_edit(before.summary_data, edit, by)
+    data = apply_edit(before.summary_data, edit, by, [k.id for k in before.keyframes])
     summary = edit.summary.strip()
     app.repo._check_write(session_id)  # 403 before the doc changes
     try:  # recorded in the summary doc, so a later re-summarize keeps the edit

@@ -19,8 +19,9 @@ way (both sides then hold that state).
 Images of the notes: the document carries rows (`SyncSession.media`), never bytes. After each
 page, every meeting of it that has a row without its file asks the peer that served the page
 for the blob (`GET /api/sync/media/{session}/{sha}`, `notes_media.store`: hash, type and caps
-checked, sealed here when this computer encrypts). A blob a fold later finds missing
-(`notes_media.MISSING_HOOKS`) is asked for in the background from the meeting's origin
+checked, sealed here when this computer encrypts); key frame images the same way
+(`GET /api/sync/keyframes/{session}/{sha}`, `keyframes.store_image`). A blob a fold later finds
+missing (`notes_media.MISSING_HOOKS`) is asked for in the background from the meeting's origin
 computer, then the other peers; never inside the fold.
 
 Scheduling: a pull from every peer at start and every `sync_interval` seconds, a pull soon after
@@ -613,6 +614,53 @@ class SyncService:
         for sid in dict.fromkeys(session_ids):
             for sha in await asyncio.to_thread(self._without_bytes, sid):
                 await self._fetch_media(client, sid, sha)
+            for sha in await asyncio.to_thread(self._keyframes_without_bytes, sid):
+                await self._fetch_keyframe(client, sid, sha)
+
+    def _keyframes_without_bytes(self, session_id: str) -> list[str]:
+        """The shas of the meeting's key frame images whose file is not here."""
+        from ..models.session import keyframe_sha
+        from . import keyframes
+
+        try:
+            shas = [keyframe_sha(k) for k in self.ctx.repo.keyframes(session_id)]
+            return [
+                sha
+                for sha in dict.fromkeys(shas)
+                if sha and keyframes.image_path(self.ctx, session_id, sha) is None
+            ]
+        except ValueError:  # not a meeting id of ours
+            return []
+
+    async def _fetch_keyframe(self, client: httpx.AsyncClient, session_id: str, sha: str) -> bool:
+        """One key frame image from a peer, checked against its sha and kept (sealed here when
+        this computer encrypts). True when it is stored now."""
+        import hashlib
+
+        from . import keyframes
+
+        r = await client.get(f"/api/sync/keyframes/{session_id}/{sha}")
+        if r.status_code == 423:
+            raise PeerLocked()
+        if r.status_code != 200:
+            if r.status_code != 404:
+                logger.warning(
+                    "Sync: key frame %s of %s answered %d", sha[:12], session_id, r.status_code
+                )
+            return False
+        if hashlib.sha256(r.content).hexdigest() != sha:
+            logger.warning("Sync: key frame %s of %s is not what it claims", sha[:12], session_id)
+            return False
+
+        def store() -> bool:
+            try:
+                keyframes.store_image(self.ctx, session_id, r.content)
+            except keyframes.KeyframeError as e:
+                logger.warning("Sync: key frame %s of %s not kept: %s", sha[:12], session_id, e)
+                return False
+            return True
+
+        return await asyncio.to_thread(store)
 
     async def _fetch_media(self, client: httpx.AsyncClient, session_id: str, sha: str) -> bool:
         """One blob from a peer into the store. True when it is stored now."""

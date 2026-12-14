@@ -471,7 +471,8 @@ def test_the_schema_has_no_field_for_what_never_travels():
     names = _property_names(SharedMeeting.model_json_schema())
     assert {"summary", "notes_doc", "shared_with", "digest", "sig", "text", "task_id"} <= names
     assert {"media", "sha256", "ext", "width", "height", "size"} <= names
-    bad = {n for n in names if any(f in n.lower() for f in FORBIDDEN)}
+    # A key frame is a picture of the screen, not a key: only the word itself is let through.
+    bad = {n for n in names if any(f in n.lower().replace("keyframe", "") for f in FORBIDDEN)}
     assert not bad, bad
 
 

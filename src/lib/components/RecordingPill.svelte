@@ -4,6 +4,7 @@
 	import { audioState } from '$lib/stores/audio.svelte.js';
 	import { sessionState } from '$lib/stores/session.svelte.js';
 	import { uiState } from '$lib/stores/ui.svelte.js';
+	import RecordingVideo from './RecordingVideo.svelte';
 
 	// Always in the header while recording, whatever page is open: time, and Stop.
 	function fmt(sec: number): string {
@@ -28,6 +29,7 @@
 			<span class="w-2 h-2 rounded-full bg-red-500"></span>
 			<span class="font-mono">{audioState.isRecording ? fmt(audioState.recordingDuration) : '…'}</span>
 		</button>
+		<RecordingVideo />
 		<button
 			onclick={stopAndTranscribe}
 			disabled={!!audioState.pending}

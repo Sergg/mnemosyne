@@ -279,6 +279,8 @@ def test_active_recordings_follow_the_read_rule(host, monkeypatch):
         part = 1
         problems = {}
         silence_stop_at = None
+        video = None
+        video_segments = []
 
     host.ctx.active_recordings[host.ids["own"]] = Rec()
     host.ctx.active_recordings[host.ids["team"]] = Rec()
@@ -305,6 +307,8 @@ def test_a_reviewer_reading_a_recording_cannot_stop_or_restart_it(host):
         part = 1
         problems = {}
         silence_stop_at = None
+        video = None
+        video_segments = []
 
     sid = host.ids["team"]  # a member's meeting, which a reviewer reads
     host.ctx.active_recordings[sid] = Rec()
@@ -505,6 +509,7 @@ def test_the_allowlist_names_every_session_less_event_in_the_code():
     # Sent to a notes editor's own socket (services/shared_notes.py rooms), never on the bus.
     notes_socket = {"caret", "guest_caret", "guests", "join", "last_edit", "presence", "reload"}
     not_events = {"doc", "paragraph", "text"}  # Atlassian documents (services/trackers.py)
+    not_events |= {"base64", "image", "image_url"}  # vision model messages (summarization/)
     found = set()
     for path in root.rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text())):

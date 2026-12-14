@@ -6,6 +6,8 @@
 	import { guestNotesState } from '$lib/stores/guestNotes.svelte.js';
 	import { sessionState } from '$lib/stores/session.svelte.js';
 	import { uiState } from '$lib/stores/ui.svelte.js';
+	import { audioState } from '$lib/stores/audio.svelte.js';
+	import { videoState } from '$lib/stores/video.svelte.js';
 
 	// Before a recording, when the server asks for it (require_consent, team mode): how did the
 	// people in this meeting agree? The answer goes into the meeting's history.
@@ -29,6 +31,11 @@
 		guestNotesState.rooms[sessionState.activeSession?.id ?? '']?.state === 'live'
 	);
 
+	// The screen is recorded too (the video chosen for this recording, or for an automatic one the default).
+	const withVideo = $derived(
+		!uiState.consentAsk?.moveId && !audioState.inBrowser && !!videoState.request(uiState.consentAsk?.auto ?? false)
+	);
+
 	const cancel = () => (uiState.consentAsk = null);
 
 	function start() {
@@ -41,7 +48,7 @@
 			return;
 		}
 		// Straight from this click: the browser's microphone and share dialogs need it.
-		void startRecording(ask.fresh, choice);
+		void startRecording(ask.fresh, choice, ask.auto ?? false);
 	}
 </script>
 
@@ -58,6 +65,9 @@
 	>
 		<h3 class="text-lg font-semibold text-gray-100">{uiState.consentAsk?.moveId ? 'How they agreed' : 'Before recording'}</h3>
 		<p class="text-sm text-gray-400">How did the people in this meeting agree to be recorded?</p>
+		{#if withVideo}
+			<p class="text-sm text-amber-200/90">The screen is recorded too, not only the audio: tell them what is shared.</p>
+		{/if}
 		{#if guestsLive}
 			<p class="text-xs text-gray-400">Guests with the notes link can also type in this meeting's notes.</p>
 		{/if}

@@ -12,7 +12,8 @@
 
 <script lang="ts">
 	import { listActionItems, listPeople, listTopics } from '$lib/api/backend.js';
-	import { exportActive, openSetup, openView, startRecording, stopAndTranscribe } from '$lib/app/controller.svelte.js';
+	import { exportActive, openSetup, openView, startRecording, stopAndTranscribe, takeKeyframe } from '$lib/app/controller.svelte.js';
+	import { videoState } from '$lib/stores/video.svelte.js';
 	import { fuzzyScore } from '$lib/app/fuzzy.js';
 	import { appShortcut, shortcutHint } from '$lib/app/shortcuts.js';
 	import { canReview } from '$lib/app/supervision.js';
@@ -98,6 +99,12 @@
 			{ id: 'action:sidebar', group: 'Actions', label: 'Show or hide the sidebar', hint: shortcutHint('sidebar'), run: () => (uiState.sidebarCollapsed = !uiState.sidebarCollapsed) },
 			{ id: 'action:setup', group: 'Actions', label: 'Run setup again', run: () => openSetup() }
 		];
+		const videoRecording = audioState.isRecording && videoState.sessionId === audioState.activeSessionId && videoState.state?.state === 'recording';
+		if (videoRecording) {
+			actions.push({ id: 'action:keyframe', group: 'Actions', label: 'Key frame', hint: 'Keep the frame on screen now', run: () => takeKeyframe() });
+		} else if (!audioState.isRecording && sessionState.activeSession?.video_segments?.length) {
+			actions.push({ id: 'action:keyframe', group: 'Actions', label: 'Key frame', hint: 'Mark the video frame playing now', run: () => takeKeyframe() });
+		}
 		if (sessionState.activeSession) {
 			actions.push({ id: 'action:export', group: 'Actions', label: 'Export this meeting to Obsidian', hint: shortcutHint('export'), run: () => exportActive() });
 		}

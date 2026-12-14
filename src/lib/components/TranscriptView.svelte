@@ -21,6 +21,9 @@
 	import SpeakerNamingCard from './SpeakerNamingCard.svelte';
 	import { audioReason, canChange } from '$lib/app/access.js';
 	import BookmarksBar from './BookmarksBar.svelte';
+	import VideoPlayer from './VideoPlayer.svelte';
+	import KeyframesCard from './KeyframesCard.svelte';
+	import { takeKeyframe } from '$lib/app/controller.svelte.js';
 	import QuoteBar from './QuoteBar.svelte';
 	import { playerState } from '$lib/stores/player.svelte.js';
 	import { commentsState } from '$lib/stores/comments.svelte.js';
@@ -163,6 +166,7 @@
 		return map;
 	});
 	const canEdit = $derived(mine && !transcriptState.isProcessing);
+	const hasVideo = $derived((sessionState.activeSession?.video_segments?.length ?? 0) > 0);
 	/** The line being played, found once per time update (not tested on every line). */
 	const playingIdx = $derived.by(() => {
 		if (!playerState.playing) return -1;
@@ -361,6 +365,7 @@
 		<LiveTranscript />
 	{:else}
 		<AudioPlayer />
+		<VideoPlayer />
 		{#if mine}<SpeakerNamingCard />{/if}
 		<TalkTime />
 		<SpeakerBar />
@@ -369,6 +374,7 @@
 			<p class="text-[11px] text-gray-600">Click text to edit (Enter saves, Esc cancels). Speaker menus reassign a line. Hover a line for merge and delete.</p>
 		{/if}
 	{/if}
+	<KeyframesCard />
 
 	<div bind:this={container} class="max-h-[max(500px,70vh)] overflow-y-auto space-y-1 pr-2">
 		{#if quote}
@@ -478,6 +484,16 @@
 								class="px-1 {panel?.idx === idx ? 'text-sky-300' : 'hover:text-sky-300'}"
 							>
 								<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>
+							</button>
+						{/if}
+						{#if mine && hasVideo}
+							<button
+								onclick={() => void takeKeyframe(segment.start)}
+								title="Frame at this moment: keep the video's frame at {formatTime(segment.start)}"
+								aria-label="Frame at line {idx + 1}"
+								class="px-1 hover:text-sky-300"
+							>
+								<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2" /><circle cx="12" cy="12" r="3" /></svg>
 							</button>
 						{/if}
 						{#if canEdit}

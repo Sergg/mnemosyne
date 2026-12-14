@@ -6,9 +6,11 @@ A backup is one uncompressed tar (the audio is compressed already):
     settings.json           the settings without secrets (keys, tokens, feed URLs)
     mnemosyne.db            the meetings, speakers and voice profiles: a consistent copy, as
                             stored (encrypted when encryption at rest is on)
-    recordings/<id>/...     audio (.ogg, or .enc) and clips
+    recordings/<id>/...     audio (.ogg, or .enc) and clips; the screen video
+                            (`video-*.mp4[.enc]`) only with `backup_include_video`
     assets/<id>/...         files attached to meetings as resources
     notes_media/<id>/...    the images in the meetings' notes (.webp/.jpeg, or .enc)
+    keyframes/<id>/...      the key frames of the meetings' video (.webp, or .enc)
 
 With encryption on, a backup is as encrypted as the data, and the key is not in it: on a new
 machine the recovery code unlocks it (the same locked screen as a missing key). Without
@@ -17,7 +19,8 @@ encryption anyone with the file can read the meetings.
 Restoring is staged. `stage_restore` checks the backup and leaves restore-pending.json; the
 next start (`apply_pending_restore`, before the database is opened) moves the current data
 aside to pre-restore-<time>/ and unpacks the backup. Nothing is deleted, and a restore that
-fails puts the data back.
+fails puts the data back. A backup without the video gets the video files of the data set aside
+linked back in (`_relink_video`), for the meetings it has.
 """
 
 from __future__ import annotations
@@ -93,15 +96,28 @@ def _app_version() -> str:
 
 
 def _files(recordings_dir: Path) -> list[Path]:
-    """What a backup holds of the recordings folder: not WAVs (a capture still running), nor
-    hidden files (a mix or join being written, replaced when it is done)."""
+    """What a backup holds of the recordings folder: not WAVs nor growing screen video
+    (`<rec>_video_<n>.mp4`: a capture still running), nor hidden files (a mix or join being
+    written, replaced when it is done). Saved video is left to the caller (`is_video`)."""
     if not recordings_dir.is_dir():
         return []
     return sorted(
         p
         for p in recordings_dir.rglob("*")
-        if p.is_file() and p.suffix != ".wav" and not p.name.startswith(".")
+        if p.is_file()
+        and p.suffix != ".wav"
+        and not p.name.startswith(".")
+        and not _growing_video(p.name)
     )
+
+
+def is_video(name: str) -> bool:
+    """A saved screen video segment (audio/video.py `segment_from`)."""
+    return name.startswith("video-") and name.endswith((".mp4", ".mp4.enc"))
+
+
+def _growing_video(name: str) -> bool:
+    return "_video_" in name and name.endswith(".mp4")
 
 
 def _media_files(media_dir: Path) -> list[Path]:
@@ -133,10 +149,15 @@ def create_backup(app: AppContext, progress: Callable[[float], None] | None = No
     name = f"{PREFIX}{created:%Y%m%d-%H%M%S}.tar"
     partial = dest / f".{name}.partial"
     snapshot = dest / f".{name}.db"
-    files = _files(settings.recordings_dir)
+    files = [
+        f
+        for f in _files(settings.recordings_dir)
+        if settings.backup_include_video or not is_video(f.name)
+    ]
     resources = _files(settings.assets_dir)
     images = _media_files(settings.notes_media_dir)  # an upload still being written
-    total = sum(_size(f) for f in files + resources + images) or 1
+    frames = _media_files(settings.keyframes_dir)
+    total = sum(_size(f) for f in files + resources + images + frames) or 1
     manifest = {
         "format": FORMAT,
         "app_version": _app_version(),
@@ -144,6 +165,7 @@ def create_backup(app: AppContext, progress: Callable[[float], None] | None = No
         "sessions": len(app.sessions.list_sessions()),
         "encrypted": bool(app.repo.encrypted),
         "recordings_dir": str(settings.recordings_dir),
+        "video": bool(settings.backup_include_video),
     }
     public = {k: v for k, v in settings.public_dict().items() if k not in SECRET_FIELDS}
     try:
@@ -157,6 +179,7 @@ def create_backup(app: AppContext, progress: Callable[[float], None] | None = No
                 (settings.recordings_dir, "recordings", files),
                 (settings.assets_dir, "assets", resources),
                 (settings.notes_media_dir, "notes_media", images),
+                (settings.keyframes_dir, "keyframes", frames),
             ):
                 for f in group:
                     try:
@@ -264,7 +287,7 @@ def last_restore(settings: Settings) -> RestoreResult | None:
 def _data_members(tar: tarfile.TarFile):
     for m in tar:
         if m.name == "mnemosyne.db" or m.name.startswith(
-            ("recordings/", "assets/", "notes_media/")
+            ("recordings/", "assets/", "notes_media/", "keyframes/")
         ):
             yield m
 
@@ -290,6 +313,7 @@ def apply_pending_restore(settings: Settings) -> RestoreResult | None:
         "recordings",
         "assets",
         "notes_media",
+        "keyframes",
     ]
     extracting = False
     try:
@@ -307,6 +331,8 @@ def apply_pending_restore(settings: Settings) -> RestoreResult | None:
             if key in Settings.model_fields and key not in KEEP_ON_RESTORE:
                 setattr(settings, key, value)
         save_settings(settings)
+        if not manifest.get("video"):
+            _relink_video(aside / "recordings", data / "recordings")
         old_dir = manifest.get("recordings_dir")
         if old_dir and old_dir != str(settings.recordings_dir):
             (data / REBASE).write_text(
@@ -330,6 +356,28 @@ def apply_pending_restore(settings: Settings) -> RestoreResult | None:
         result = RestoreResult(name=path.name, at=at, kept_in="", error=str(e))
     (data / RESTORED).write_text(result.model_dump_json())
     return result
+
+
+def _relink_video(before: Path, restored: Path) -> int:
+    """A backup made without the video: the saved video files of the data set aside are linked
+    (hard links, nothing copied or moved) into the restored meetings' folders that lack them,
+    so a restore on the same computer keeps its videos. Never raises; returns files linked."""
+    import os
+
+    n = 0
+    if not before.is_dir() or not restored.is_dir():
+        return 0
+    for f in before.glob("*/*"):
+        try:
+            if not f.is_file() or not is_video(f.name) or not (restored / f.parent.name).is_dir():
+                continue
+            dest = restored / f.parent.name / f.name
+            if not dest.exists():
+                os.link(f, dest)
+                n += 1
+        except OSError as e:  # another file system: the video stays in the folder set aside
+            logger.info("Restore: %s not linked back (%s)", f.name, e)
+    return n
 
 
 def apply_path_rebase(repo, settings: Settings) -> int:

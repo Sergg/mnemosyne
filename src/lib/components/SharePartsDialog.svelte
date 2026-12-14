@@ -27,11 +27,12 @@
 		attendees: true,
 		notes: true,
 		transcript: false,
+		frames: false,
 		hide_identifiers: false
 	};
 	// Seeded once from the props: the dialog is opened per share.
 	// svelte-ignore state_referenced_locally
-	const start: ShareParts = { ...(existing?.parts ?? FRESH) };
+	const start: ShareParts = { ...FRESH, ...(existing?.parts ?? {}) };
 	let parts = $state<ShareParts>({ ...start });
 	let busy = $state(false);
 	let confirmStop = $state(false);
@@ -118,6 +119,16 @@
 					<p class="mt-1 text-xs text-amber-300/80">The whole transcript goes to {name}'s computer and can't be taken back.</p>
 				{/if}
 			</div>
+
+			{#if session.keyframes?.length}
+				<div>
+					<label class="flex items-center gap-2 text-gray-300">
+						<input type="checkbox" class={check} checked={parts.frames} onchange={(e) => (parts = { ...parts, frames: e.currentTarget.checked })} />
+						Key frames ({session.keyframes.length})
+					</label>
+					<p class="mt-1 text-xs text-gray-500">The pictures, with their notes and the text read from them. Never the video.</p>
+				</div>
+			{/if}
 
 			<div>
 				<label class="flex items-center gap-2 text-gray-300">

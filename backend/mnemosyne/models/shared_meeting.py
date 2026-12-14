@@ -13,7 +13,7 @@ from typing import Any, Literal
 from pydantic import Field
 
 from .base import ApiModel
-from .session import SummaryData
+from .session import Keyframe, SummaryData
 from .sync_session import SyncComment
 
 
@@ -33,6 +33,10 @@ class ShareParts(ApiModel):
     attendees: bool = True
     notes: bool = True
     transcript: bool = False
+    # Key frames of the screen video (docs/plans/2026-12-14-video-recording.md 9.1): their
+    # images, times, notes, descriptions and text on screen, and the summary's "on screen"
+    # items. Off by default; the video itself is never shared.
+    frames: bool = False
     hide_identifiers: bool = False
 
     @classmethod
@@ -74,6 +78,33 @@ class SharedMedia(ApiModel):
     size: int  # bytes
 
 
+class SharedFrame(ApiModel):
+    """A key frame of the meeting's screen video, with `ShareParts.frames`. The image's bytes
+    come from `GET /api/share/media/<meeting id>/<sha256>`, which checks the share again.
+    Only frames that count (not unaccepted suggestions) and whose image the owner has."""
+
+    id: str
+    at: float  # seconds on the meeting's timeline
+    note: str = ""
+    description: str = ""
+    screen_text: str = ""  # what was read on it (OCR)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    ext: Literal["webp", "jpeg"]
+    width: int
+    height: int
+
+    def as_keyframe(self) -> Keyframe:
+        """The frame as the recipient's copy holds it."""
+        return Keyframe(
+            id=self.id,
+            at=self.at,
+            note=self.note,
+            image=f"{self.sha256}.{self.ext}@{self.width}x{self.height}",
+            ocr_text=self.screen_text or None,
+            description=self.description or None,
+        )
+
+
 class SharedMeeting(ApiModel):
     format: int = 1
     id: str
@@ -90,6 +121,7 @@ class SharedMeeting(ApiModel):
     notes: str = ""  # markdown, as folded
     notes_doc: str = ""  # base64 of the notes document's snapshot ("" = none)
     media: list[SharedMedia] = Field(default_factory=list)  # images of the notes, with `notes`
+    frames: list[SharedFrame] = Field(default_factory=list)  # key frames, with `frames`
     comments: list[SyncComment] = Field(default_factory=list)
     # Everyone with a live share on this meeting, the recipient included (display names).
     shared_with: list[str] = Field(default_factory=list)

@@ -22,12 +22,13 @@ from ...models.share_hub import (
     ShareTombstone,
 )
 from ...models.shared_meeting import ContributionBatch, ContributionResponse, ShareParts
-from ...services import contacts, notes_media
+from ...services import contacts, keyframes, notes_media
 from ...services.shares import (
     ShareNotFound,
     accept_contributions,
     batch_too_big,
     build_shared_meeting,
+    shared_frame_shas,
 )
 from ..context import AppContext, get_ctx
 
@@ -116,31 +117,41 @@ async def changes(
     responses={200: {"content": {"image/webp": {}, "image/jpeg": {}}}},
 )
 async def media(session_id: str, sha: str, ctx: AppContext = Depends(get_ctx)):
-    """An image of a shared meeting's notes (raw WebP or JPEG bytes), for a contact whose live
-    share of that meeting includes the notes and whose notes show that image. 404 for anything
-    else, whether or not the meeting or the image exists."""
+    """An image of a shared meeting (raw WebP or JPEG bytes), for a contact whose live share of
+    that meeting includes it: one the notes show, with the notes, or a key frame's, with the key
+    frames. 404 for anything else, whether or not the meeting or the image exists."""
     row = _contact(ctx)
     gone = HTTPException(404, "Not found")
     if not notes_media.SHA.match(sha):
         raise gone
     share = ctx.repo.peer_share(session_id, row["person"])
-    if share is None or share.get("revoked_at") or not ShareParts.from_stored(share["parts"]).notes:
+    if share is None or share.get("revoked_at"):
         raise gone
-    source = ctx.repo.notes_source(session_id)
-    if source is None or sha not in {v[:64] for v in notes_media.values_in(source[0])}:
+    parts = ShareParts.from_stored(share["parts"])
+    source = ctx.repo.notes_source(session_id) if parts.notes else None
+    if source is not None and sha in {v[:64] for v in notes_media.values_in(source[0])}:
+        file = notes_media.path(ctx, session_id, sha)
+        if file is None:
+            raise gone
+        try:
+            data = await asyncio.to_thread(notes_media.read, ctx, session_id, sha)
+        except FileNotFoundError as e:
+            raise gone from e
+        except PermissionError as e:
+            raise HTTPException(423, "Meetings are encrypted and locked") from e
+        kind = notes_media.ext_of(file)
+    elif sha in await asyncio.to_thread(shared_frame_shas, ctx, session_id, parts):
+        try:
+            data, kind = await asyncio.to_thread(keyframes.read_image, ctx, session_id, sha)
+        except FileNotFoundError as e:
+            raise gone from e
+        except PermissionError as e:
+            raise HTTPException(423, "Meetings are encrypted and locked") from e
+    else:
         raise gone
-    file = notes_media.path(ctx, session_id, sha)
-    if file is None:
-        raise gone
-    try:
-        data = await asyncio.to_thread(notes_media.read, ctx, session_id, sha)
-    except FileNotFoundError as e:
-        raise gone from e
-    except PermissionError as e:
-        raise HTTPException(423, "Meetings are encrypted and locked") from e
     return Response(
         data,
-        media_type=notes_media.MEDIA_TYPES[notes_media.ext_of(file)],
+        media_type=notes_media.MEDIA_TYPES[kind],
         headers={"Cache-Control": "private, max-age=31536000, immutable"},
     )
 
