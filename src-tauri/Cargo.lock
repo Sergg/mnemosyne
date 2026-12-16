@@ -3435,6 +3435,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tokio",
  "webkit2gtk",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3459,6 +3460,7 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8230,7 +8232,7 @@ dependencies = [
  "serde",
  "thiserror 2.0.18",
  "windows 0.62.2",
- "windows-core 0.61.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]

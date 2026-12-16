@@ -503,8 +503,84 @@ async fn shutdown() {
             _ = tokio::signal::ctrl_c() => {}
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows;
+        // A console's Ctrl+C / Ctrl+Break / close (when run by hand), or the stop event the
+        // backend sets (backend/mnemosyne/procs.py `request_stop`): it starts us without a
+        // console, so no console event reaches us then.
+        let brk = async {
+            match windows::ctrl_break() {
+                Ok(mut s) => drop(s.recv().await),
+                Err(_) => std::future::pending().await,
+            }
+        };
+        let close = async {
+            match windows::ctrl_close() {
+                Ok(mut s) => drop(s.recv().await),
+                Err(_) => std::future::pending().await,
+            }
+        };
+        let end = async {
+            match windows::ctrl_shutdown() {
+                Ok(mut s) => drop(s.recv().await),
+                Err(_) => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = brk => {}
+            _ = close => {}
+            _ = end => {}
+            _ = stop_event::wait() => {}
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     tokio::signal::ctrl_c().await.ok();
+}
+
+/// Windows: the named event `Local\mnemosyne-stop-<our pid>` the backend sets to ask a child of
+/// its to end cleanly (backend/mnemosyne/procs.py `STOP_EVENT`).
+#[cfg(windows)]
+mod stop_event {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
+
+    struct Event(HANDLE);
+    // SAFETY: a kernel handle, usable from any thread.
+    unsafe impl Send for Event {}
+
+    /// Resolves once the event is set; never when it could not be created.
+    pub async fn wait() {
+        let name: Vec<u16> = format!("Local\\mnemosyne-stop-{}", std::process::id())
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        // SAFETY: a valid NUL-terminated name; manual reset, not signalled.
+        let handle = unsafe { CreateEventW(std::ptr::null(), 1, 0, name.as_ptr()) };
+        if handle.is_null() {
+            tracing::warn!("could not create the stop event; only a hard stop ends this process");
+            return std::future::pending().await;
+        }
+        let event = Event(handle);
+        // A plain thread, not spawn_blocking: the runtime's shutdown waits for blocking tasks,
+        // and this one may wait for ever (as in `stdin_lines`).
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let spawned = std::thread::Builder::new()
+            .name("stop-event".into())
+            .spawn(move || {
+                let event = event;
+                // SAFETY: the handle stays open until after the wait.
+                unsafe {
+                    WaitForSingleObject(event.0, INFINITE);
+                    CloseHandle(event.0);
+                }
+                let _ = tx.send(());
+            });
+        if spawned.is_err() || rx.await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
 }
 
 #[cfg(test)]

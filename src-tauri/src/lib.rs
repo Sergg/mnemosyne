@@ -23,6 +23,7 @@ pub mod display;
 #[cfg(target_os = "linux")]
 mod frames;
 pub mod keychain;
+mod procs;
 mod remote;
 mod shell_prefs;
 mod virtual_mic;
@@ -56,39 +57,65 @@ fn emit_status(app: &AppHandle, stage: &str, message: impl Into<String>) {
     );
 }
 
-/// Kill a process and its entire process group (handles `uv run` -> `uvicorn` child).
+/// Stop our backend child and everything it started (`uv run` -> `uvicorn` child).
+/// Unix: SIGTERM to its process group, SIGKILL half a second later. Windows has no signals: the
+/// backend is asked to stop (`ask_backend_to_stop`) and given `WINDOWS_STOP_GRACE` to save a
+/// recording and exit; then its process tree is terminated.
 fn kill_process_tree(child: &mut Child) {
-    let pid = child.id() as i32;
     #[cfg(unix)]
     {
-        unsafe {
-            libc::kill(-pid, libc::SIGTERM);
-        }
+        procs::signal_group(child, libc::SIGTERM);
         std::thread::sleep(std::time::Duration::from_millis(500));
-        unsafe {
-            libc::kill(-pid, libc::SIGKILL);
+        procs::signal_group(child, libc::SIGKILL);
+    }
+    #[cfg(windows)]
+    {
+        let pid = child.id();
+        let running = !matches!(child.try_wait(), Ok(Some(_)));
+        // Nothing on the port: it cannot be asked, and has nothing to save.
+        if running && port_in_use() && ask_backend_to_stop(Some(pid)) {
+            let deadline = std::time::Instant::now() + WINDOWS_STOP_GRACE;
+            while std::time::Instant::now() < deadline {
+                if matches!(child.try_wait(), Ok(Some(_))) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
+        if !matches!(child.try_wait(), Ok(Some(_))) {
+            if running {
+                warn!("Backend {pid} did not stop by itself; terminating its processes");
+            }
+            procs::kill_tree(pid);
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = child.kill();
     }
     let _ = child.wait();
 }
 
-/// Spawn a command in its own process group so we can kill the whole tree.
-fn spawn_in_process_group(cmd: &mut StdCommand) -> std::io::Result<Child> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        unsafe {
-            cmd.pre_exec(|| {
-                libc::setsid();
-                Ok(())
-            });
-        }
+/// How long the app waits on Windows for its backend to stop by itself on quit (a recording is
+/// finished and sealed first) before terminating it.
+#[cfg(windows)]
+const WINDOWS_STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Windows: ask the backend on our port to shut down as on SIGTERM: `POST /api/system/shutdown`
+/// (loopback only, in auth.py LOCAL_PATHS), and its stop event (procs.py `on_stop`, named after
+/// the pid of the Python that serves; `pid` may be the venv launcher's, the parent of that one).
+/// Returns whether it could be asked at all.
+#[cfg(windows)]
+fn ask_backend_to_stop(pid: Option<u32>) -> bool {
+    let serving = backend_request("GET", "/health", "")
+        .and_then(|h| h.get("pid").and_then(|p| p.as_u64()))
+        .map(|p| p as u32);
+    let asked = backend_request("POST", "/api/system/shutdown", "{}").is_some();
+    let mut evented = false;
+    for p in [serving, pid].into_iter().flatten() {
+        evented |= procs::request_stop(p);
     }
-    cmd.spawn()
+    asked || evented
 }
 
 async fn wait_for_backend(timeout_secs: u64) -> bool {
@@ -203,21 +230,21 @@ fn find_backend_pid() -> Option<i32> {
     None
 }
 
-/// Stop a backend that is not our child and wait for the port to be free. SIGTERM lets it
-/// shut down cleanly; a recording it had is recovered by the next backend on startup.
+/// Stop a backend that is not our child and wait for the port to be free. SIGTERM (on Windows
+/// `ask_backend_to_stop`) lets it shut down cleanly; a recording it had is recovered by the next
+/// backend on startup.
 fn stop_backend_pid(pid: i32) -> bool {
-    unsafe {
-        libc::kill(pid, libc::SIGTERM);
-    }
+    #[cfg(windows)]
+    ask_backend_to_stop(Some(pid as u32));
+    #[cfg(not(windows))]
+    procs::request_stop(pid as u32);
     for i in 0..60 {
         if !port_in_use() {
             return true;
         }
         if i == 40 {
             warn!("Backend {pid} did not stop in 20 s; killing it");
-            unsafe {
-                libc::kill(pid, libc::SIGKILL);
-            }
+            procs::kill_now(pid as u32);
         }
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
@@ -328,12 +355,6 @@ fn scrub_runtime_env(cmd: &mut StdCommand) {
     }
 }
 
-fn on_path(binary: &str) -> bool {
-    std::env::var_os("PATH")
-        .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(binary).is_file()))
-        .unwrap_or(false)
-}
-
 /// Dev: run the backend from the source tree with hot reload.
 fn dev_command() -> StdCommand {
     let backend_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -379,19 +400,70 @@ struct ReleaseLayout {
     web_dir: Option<PathBuf>,
     /// The remote-access sidecar (services/link.py).
     link: PathBuf,
-    /// macOS only: the backend's config file under Application Support (MNEMOSYNE_CONFIG_FILE).
+    /// macOS and Windows: the backend's config file in the app's config dir
+    /// (MNEMOSYNE_CONFIG_FILE): Application Support, `%APPDATA%\com.corpetty.mnemosyne`.
     config_file: Option<PathBuf>,
-    /// macOS only: the directory holding the sidecars (Contents/MacOS), put on the backend's PATH.
+    /// macOS and Windows: the directory holding the sidecars (capture, ffmpeg, ffprobe), put on
+    /// the backend's PATH: Contents/MacOS; on Windows the runtime copy's `bin`.
     tool_dir: Option<PathBuf>,
+}
+
+/// The sidecars a Windows install ships next to mnemosyne.exe (tauri.windows.conf.json
+/// externalBin, without the target triple), all copied into the runtime copy's `bin`.
+const WINDOWS_SIDECARS: &[&str] = &[
+    "mnemosyne-uv",
+    "mnemosyne-link",
+    "mnemosyne-capture",
+    "ffmpeg",
+    "ffprobe",
+];
+
+/// Copy the contents of directory `from` into `to` (created), keeping what `to` already has
+/// when `keep_existing`. Linux and the Mac: `cp -a` (links and modes kept); Windows: in Rust.
+fn copy_dir(from: &Path, to: &Path, keep_existing: bool) -> Result<(), String> {
+    fs::create_dir_all(to).map_err(|e| format!("create {to:?}: {e}"))?;
+    if cfg!(windows) {
+        return copy_tree(from, to, keep_existing).map_err(|e| format!("copying {from:?}: {e}"));
+    }
+    let mut cp = StdCommand::new("cp");
+    cp.arg("-a");
+    if keep_existing {
+        cp.arg("-n");
+    }
+    let status = cp.arg(from.join(".")).arg(to).status().map_err(|e| format!("cp: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("copying {from:?} failed ({status})"))
+    }
+}
+
+/// `copy_dir` without `cp` (Windows). Symbolic links are followed.
+fn copy_tree(from: &Path, to: &Path, keep_existing: bool) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let path = entry.path();
+        let dest = to.join(entry.file_name());
+        if fs::metadata(&path)?.is_dir() {
+            copy_tree(&path, &dest, keep_existing)?;
+        } else if !(keep_existing && dest.exists()) {
+            fs::copy(&path, &dest)?;
+        }
+    }
+    Ok(())
 }
 
 /// An AppImage's files vanish when it exits (its mount goes away), but the backend may outlive
 /// the app: a recording after a crash, a team it keeps serving (api/app_watch.py). So the
 /// AppImage runs the backend, the web app and the link sidecar from a copy in
 /// `<app data>/runtime/<version>`, made once per version; older versions' copies are removed.
+/// The Mac does the same (a translocated or updated bundle), and Windows, where an update
+/// cannot replace (or would pull out from under the backend) files in use: there every sidecar
+/// is copied too, into `bin/` (`sidecars`: source file, path in the copy).
 fn runtime_copy(
     resource_dir: &Path,
-    link: &Path,
+    sidecars: &[(PathBuf, PathBuf)],
     local: &Path,
     version: &str,
 ) -> Result<PathBuf, String> {
@@ -406,19 +478,17 @@ fn runtime_copy(
             if !from.is_dir() {
                 continue;
             }
-            let status = StdCommand::new("cp")
-                .arg("-a")
-                .arg(&from)
-                .arg(tmp.join(name))
-                .status()
-                .map_err(|e| format!("cp: {e}"))?;
-            if !status.success() {
-                return Err(format!("copying {from:?} failed"));
-            }
+            copy_dir(&from, &tmp.join(name), false)?;
         }
-        if link.is_file() {
-            fs::copy(link, tmp.join("mnemosyne-link"))
-                .map_err(|e| format!("copy {link:?}: {e}"))?;
+        for (from, to) in sidecars {
+            if !from.is_file() {
+                continue;
+            }
+            let to = tmp.join(to);
+            if let Some(parent) = to.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("create {parent:?}: {e}"))?;
+            }
+            fs::copy(from, &to).map_err(|e| format!("copy {from:?}: {e}"))?;
         }
         let _ = fs::remove_dir_all(&dir);
         fs::rename(&tmp, &dir).map_err(|e| format!("rename {tmp:?}: {e}"))?;
@@ -444,46 +514,71 @@ impl ReleaseLayout {
             return Err(format!("bundled backend not found in {:?}", resource_dir));
         }
         let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
-        let uv = exe
-            .parent()
-            .ok_or("executable has no parent dir")?
-            .join("mnemosyne-uv");
-        if !uv.is_file() {
-            return Err(format!("uv sidecar not found at {:?}", uv));
+        let exe_dir = exe.parent().ok_or("executable has no parent dir")?.to_path_buf();
+        let bundled_uv = exe_dir.join(procs::exe_name("mnemosyne-uv"));
+        if !bundled_uv.is_file() {
+            return Err(format!("uv sidecar not found at {:?}", bundled_uv));
         }
         let local = app
             .path()
             .app_local_data_dir()
             .map_err(|e| format!("app local data dir: {e}"))?;
-        let bundled_link = uv.with_file_name("mnemosyne-link");
+        let bundled_link = exe_dir.join(procs::exe_name("mnemosyne-link"));
         // The files the backend runs from: the AppImage's own vanish when it exits.
         // A macOS bundle may be translocated (read-only) and an update replaces it under a
-        // backend that outlives the app, so it runs from a copy too.
-        let files = if cfg!(target_os = "macos") || std::env::var_os("APPIMAGE").is_some() {
+        // backend that outlives the app, so it runs from a copy too; so does Windows, where
+        // the installer cannot replace a running sidecar.
+        let windows = cfg!(windows);
+        let sidecars: Vec<(PathBuf, PathBuf)> = if windows {
+            WINDOWS_SIDECARS
+                .iter()
+                .map(|name| {
+                    let file = procs::exe_name(name);
+                    (exe_dir.join(&file), Path::new("bin").join(&file))
+                })
+                .collect()
+        } else {
+            vec![(bundled_link.clone(), PathBuf::from("mnemosyne-link"))]
+        };
+        let files = if cfg!(target_os = "macos") || windows || std::env::var_os("APPIMAGE").is_some()
+        {
             let version = app.package_info().version.to_string();
-            runtime_copy(&resource_dir, &bundled_link, &local, &version)?
+            runtime_copy(&resource_dir, &sidecars, &local, &version)?
         } else {
             resource_dir.clone()
         };
         let backend_dir = files.join("backend");
+        // Windows: every sidecar from the copy's bin; elsewhere uv from the bundle.
+        let copied_bin = (windows && files != resource_dir).then(|| files.join("bin"));
+        let uv = match &copied_bin {
+            Some(bin) if bin.join(procs::exe_name("mnemosyne-uv")).is_file() => {
+                bin.join(procs::exe_name("mnemosyne-uv"))
+            }
+            _ => bundled_uv,
+        };
         let link = if files == resource_dir {
             bundled_link
+        } else if let Some(bin) = &copied_bin {
+            bin.join(procs::exe_name("mnemosyne-link"))
         } else {
             files.join("mnemosyne-link")
         };
-        let venv = local.join("venv");
+        // The venv and uv's Python: a short root on Windows (MAX_PATH in torch's wheels).
+        let install_root = procs::install_root(&local, app.path().local_data_dir().ok().as_deref());
+        let venv = install_root.join("venv");
         let data_dir = local.join("data");
         fs::create_dir_all(&data_dir).map_err(|e| format!("create {:?}: {e}", data_dir))?;
         let offline = Some(resource_dir.join("offline")).filter(|d| d.join("uv-cache").is_dir());
-        let python_dir = local.join("python");
+        let python_dir = install_root.join("python");
         let web_dir = Some(files.join("web")).filter(|d| d.join("index.html").is_file());
-        let (config_file, tool_dir) = if cfg!(target_os = "macos") {
+        let (config_file, tool_dir) = if cfg!(target_os = "macos") || windows {
             let config = app
                 .path()
                 .app_config_dir()
                 .map_err(|e| format!("app config dir: {e}"))?;
             fs::create_dir_all(&config).map_err(|e| format!("create {:?}: {e}", config))?;
-            (Some(config.join("config.toml")), uv.parent().map(Path::to_path_buf))
+            let tools = copied_bin.clone().unwrap_or_else(|| exe_dir.clone());
+            (Some(config.join("config.toml")), Some(tools))
         } else {
             (None, None)
         };
@@ -502,7 +597,7 @@ impl ReleaseLayout {
     }
 
     fn python(&self) -> PathBuf {
-        self.venv.join("bin").join("python")
+        procs::venv_python(&self.venv)
     }
 
     /// Written after the base + onnx sync for this uv.lock.
@@ -569,7 +664,10 @@ fn uv_sync(
             .env("UV_PYTHON_DOWNLOADS", "never");
     }
 
+    procs::no_window(&mut cmd);
     let mut child = cmd.spawn().map_err(|e| format!("failed to run uv: {e}"))?;
+    // Windows: uv (and the Python builds it runs) end with the app, like a process group would.
+    procs::assign_to_uv_job(&child);
     let stderr = child.stderr.take().ok_or("no stderr from uv")?;
     let mut last_lines: Vec<String> = Vec::new();
     let mut changed = false;
@@ -619,18 +717,8 @@ fn install_base(app: &AppHandle, layout: &ReleaseLayout) -> Result<(), String> {
 fn install_offline(app: &AppHandle, layout: &ReleaseLayout, offline: &Path) -> Result<(), String> {
     emit_status(app, "installing", "Installing from the bundled packages (no download needed).");
     let cache = layout.venv.with_file_name("uv-offline-cache");
-    let copy = |from: PathBuf, to: &Path| -> Result<(), String> {
-        fs::create_dir_all(to).map_err(|e| format!("create {to:?}: {e}"))?;
-        let status = StdCommand::new("cp")
-            .arg("-a")
-            .arg(from.join("."))
-            .arg(to)
-            .status()
-            .map_err(|e| format!("cp: {e}"))?;
-        if status.success() { Ok(()) } else { Err(format!("copying {from:?} failed")) }
-    };
-    copy(offline.join("python"), &layout.python_dir)?;
-    copy(offline.join("uv-cache"), &cache)?;
+    copy_dir(&offline.join("python"), &layout.python_dir, false)?;
+    copy_dir(&offline.join("uv-cache"), &cache, false)?;
     let result =
         uv_sync(layout, false, true, Some(&cache), |line| emit_status(app, "installing", line));
     let _ = fs::remove_dir_all(&cache);
@@ -647,9 +735,11 @@ fn hf_cache_dir() -> Option<PathBuf> {
     if let Some(home) = std::env::var_os("HF_HOME") {
         return Some(PathBuf::from(home).join("hub"));
     }
+    // `~` is USERPROFILE on Windows (Python's expanduser).
+    let home = || std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
     let cache = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
+        .or_else(|| home().map(|h| PathBuf::from(h).join(".cache")))?;
     Some(cache.join("huggingface").join("hub"))
 }
 
@@ -670,10 +760,9 @@ fn install_offline_models(app: &AppHandle, layout: &ReleaseLayout, models: &Path
         if !from.is_dir() || fs::create_dir_all(&to).is_err() {
             continue;
         }
-        // -n: never overwrite (a newer download, or the user's own cache).
-        match StdCommand::new("cp").arg("-a").arg("-n").arg(from.join(".")).arg(&to).status() {
-            Ok(status) if status.success() => info!("Models copied to {to:?}"),
-            Ok(status) => warn!("Copying models to {to:?} ended with {status}"),
+        // Never overwrite (a newer download, or the user's own cache).
+        match copy_dir(&from, &to, true) {
+            Ok(()) => info!("Models copied to {to:?}"),
             Err(e) => warn!("Could not copy models to {to:?}: {e}"),
         }
     }
@@ -777,9 +866,24 @@ fn release_command(layout: &ReleaseLayout) -> StdCommand {
     if let Some(config) = &layout.config_file {
         cmd.env("MNEMOSYNE_CONFIG_FILE", config);
     }
+    // Windows: the backend's files are read as UTF-8 whatever the system code page (open()
+    // without an encoding is cp1252/cp1251 there), and so are its pipes.
+    if cfg!(windows) {
+        cmd.env("PYTHONUTF8", "1")
+            .env("PYTHONIOENCODING", "utf-8")
+            // What Copy diagnostics and /api/system call this install (services/diagnostics.py).
+            .env("MNEMOSYNE_INSTALL_KIND", "nsis");
+    }
     // Finder starts apps with PATH=/usr/bin:/bin:/usr/sbin:/sbin; ffmpeg, ffprobe (and the
     // capture helper) are sidecars next to the executable, without the target triple.
+    // Windows: the same sidecars, from the runtime copy's bin.
     if let Some(dir) = &layout.tool_dir {
+        if cfg!(windows) {
+            let capture = dir.join(procs::exe_name("mnemosyne-capture"));
+            if capture.is_file() {
+                cmd.env("MNEMOSYNE_CAPTURE_BIN", capture);
+            }
+        }
         let mut paths = vec![dir.clone()];
         if let Some(old) = std::env::var_os("PATH") {
             paths.extend(std::env::split_paths(&old));
@@ -848,11 +952,17 @@ fn start_backend(app: AppHandle) {
     };
 
     emit_status(&app, "starting", "Starting backend...");
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit());
+    // A Windows release app has no console to inherit (its own log is logs/backend.log).
+    let output = || {
+        if cfg!(windows) && !cfg!(debug_assertions) {
+            Stdio::null()
+        } else {
+            Stdio::inherit()
+        }
+    };
+    cmd.stdin(Stdio::null()).stdout(output()).stderr(output());
 
-    let child = match spawn_in_process_group(&mut cmd) {
+    let child = match procs::spawn_detached(&mut cmd) {
         Ok(c) => c,
         Err(e) => {
             emit_status(&app, "error", format!("Failed to spawn backend: {e}"));
@@ -1150,33 +1260,20 @@ fn reload_after_webview_crash(app: &AppHandle) {
 #[cfg(not(target_os = "linux"))]
 fn reload_after_webview_crash(_app: &AppHandle) {}
 
-/// Whether a shared library can be loaded (dlopen, closed right away).
-fn lib_loadable(name: &str) -> bool {
-    let c = std::ffi::CString::new(name).unwrap();
-    // SAFETY: dlopen with a valid C string; the handle is closed right away.
-    unsafe {
-        let h = libc::dlopen(c.as_ptr(), libc::RTLD_LAZY);
-        if h.is_null() {
-            false
-        } else {
-            libc::dlclose(h);
-            true
-        }
-    }
-}
-
 /// Whether the library the Linux tray loads at runtime can be found.
 #[cfg(target_os = "linux")]
 fn appindicator_available() -> bool {
     ["libayatana-appindicator3.so.1", "libappindicator3.so.1"]
         .iter()
-        .any(|name| lib_loadable(name))
+        .any(|name| procs::lib_loadable(name))
 }
 
 /// An NVIDIA driver is usable: nvidia-smi on PATH, or the CUDA driver library loadable
-/// (the Flatpak's NVIDIA GL extension ships libcuda but not nvidia-smi).
+/// (the Flatpak's NVIDIA GL extension ships libcuda but not nvidia-smi; on Windows the driver
+/// puts nvcuda.dll in System32).
 fn gpu_available() -> bool {
-    on_path("nvidia-smi") || lib_loadable("libcuda.so.1")
+    let driver = if cfg!(windows) { "nvcuda.dll" } else { "libcuda.so.1" };
+    procs::on_path("nvidia-smi") || procs::lib_loadable(driver)
 }
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
@@ -1421,7 +1518,13 @@ pub fn run() {
             display::started(); // a quick quit is not a failed start
             // Not started again by watch_backend once it is gone.
             app_handle.state::<BackendState>().watched.store(false, Ordering::SeqCst);
-            if !cfg!(debug_assertions) && backend_outlives_app() {
+            // Windows ends the session (log off, shut down): Windows would kill a backend left
+            // running, so it is stopped cleanly now even when it was to keep serving a team.
+            let session_ending = procs::session_ending();
+            if session_ending {
+                info!("The Windows session is ending");
+            }
+            if !cfg!(debug_assertions) && !session_ending && backend_outlives_app() {
                 // Shared with a team and asked to keep sharing after quitting: the backend
                 // goes on (it runs in a session of its own) and a relaunch takes it over.
                 info!("App exiting; the backend keeps serving the team");

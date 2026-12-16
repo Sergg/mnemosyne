@@ -29,7 +29,22 @@ tauri-plugin-notification = "2"
 tokio = { version = "1", features = ["time", "net", "sync"] }
 # Remote access to a backend on another machine (link/ in the repo).
 mnemosyne-link = { path = "../link" }
+
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# Process groups, the stop event, killing a process tree, uv's kill-on-close job, GPU DLLs
+# (procs.rs). The version the tree already has.
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_JobObjects",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Threading",
+  "Win32_UI_WindowsAndMessaging",
+] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The backend's encryption key in the keychain, kept by the signed app (keychain.rs).

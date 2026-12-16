@@ -452,6 +452,8 @@ async fn control_lines() {
     rooms.close_all().await;
 }
 
+/// Unix only: Windows files have no mode bits (read_secret does not check them there).
+#[cfg(unix)]
 #[tokio::test]
 async fn rooms_binary_needs_a_private_token_file() {
     use std::io::{BufRead, BufReader, Write};
@@ -524,13 +526,16 @@ async fn rooms_binary_needs_a_private_token_file() {
 #[tokio::test]
 async fn rooms_binary_without_a_relay_keeps_the_host_but_serves_no_room() {
     use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::fs::PermissionsExt;
     use std::process::{Command, Stdio};
 
     let dir = tempfile::tempdir().unwrap();
     let token_file = dir.path().join("upload.token");
     std::fs::write(&token_file, format!("{UPLOAD}\n")).unwrap();
-    std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     let mut child = Command::new(env!("CARGO_BIN_EXE_mnemosyne-link"))
         .arg("rooms")
         .arg("--data-dir")
