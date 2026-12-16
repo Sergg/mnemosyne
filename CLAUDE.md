@@ -767,12 +767,12 @@ Non-owners get `PERSONAL_SETTINGS` at defaults from `GET /api/settings`. Tests: 
 Mac app (released as 0.32.0, docs/plans/2026-11-09-macos.md, tester guide docs/macos.md): Apple silicon, macOS 15.4+, signed with a
 stable self-signed certificate (APPLE_CERTIFICATE secrets; CN "Mnemosyne Test Signing") so permissions survive updates, not notarized.
 Recording through the `mnemosyne-capture` sidecar (capture/: cpal microphone; system audio = a global Core Audio process tap in a private
-aggregate device, `system` = device id 1; WAV header identical to pw-record's), backend audio/coreaudio.py behind the darwin switches in
+aggregate device, `system` = device id 1; WAV header identical to pw-record's), backend audio/sidecar.py (was coreaudio.py; every non-Linux OS) behind the platform switches in
 capture.py/levels.py, caffeinate while recording, a silent-system-audio hint (`capture_health` "silent"). The System Audio Recording prompt
 blocks `AudioDeviceCreateIOProcID` until answered. Echo cancellation on the Mac (released as 0.33.0): Apple's voice processing
 on the recorded microphone (`mnemosyne-capture record --voice-processing`, a VoiceProcessingIO AudioUnit in capture/src/macos/vpio.rs:
 silence rendered to its output, AGC off, ducking of other audio at its minimum; echo_cancel.py `_start_mac` sets
-coreaudio.py `set_voice_processing`, no process, no separate source, `voice_processing` in the API; level meters stay plain;
+sidecar.py `set_voice_processing`, no process, no separate source, `voice_processing` in the API; level meters stay plain;
 not yet run on a Mac). Not on the Mac: noise suppression. The built-in summary model runs with Metal (released as 0.33.0: llama.cpp's macos-arm64 build, `server_choice()` in local_llm.py, RAM from sysconf; Intel Macs get an error; only run on a Mac by hand). Phonon-2 on the Mac (released as 0.33.0): Fermion's MLX engine (`FERMION_DEVICE=mlx`, its `mlx` extra pinned too),
 started once more with its CPU engine when it does not start (not after a failed download), which that install then
 keeps for the life of the backend (`_cpu_fallback`, a `[mnemosyne]` line in phonon.log); pins in
@@ -899,6 +899,18 @@ from `new_id`), `sessions.project_id` (LOCAL_FIELDS: not synced, not in records,
 folder wins over the meeting type's (`meeting_types.obsidian_folder`); `note_path` calls `follow_note`, which moves a
 note of ours (same file name, with its `vault_notes` record) when its folder changed. The project note is rewritten
 after each export of one of its meetings. gdrive `client_name` takes the project's folder first.
+
+Windows (unreleased, docs/plans/2026-12-16-windows.md §13, tester guide docs/windows.md; not yet run on Windows): Windows 10 22H2 /
+11 x64, NSIS per-user installer (src-tauri/tauri.windows.conf.json, windows/hooks.nsh), venv at `%LOCALAPPDATA%\Mn\venv` (MAX_PATH).
+No signals there: children that must end cleanly wait on the named event `Local\mnemosyne-stop-<pid>` (backend/mnemosyne/procs.py
+`request_stop`/`on_stop`, src-tauri/src/procs.rs, capture/src/windows/stop.rs, link); use `procs.*` for every new child process,
+never `send_signal`/`killpg`, and `procs.no_window_kwargs()` so no console flashes. The shell quits the backend with
+`POST /api/system/shutdown` (LOCAL_PATHS, desktop shell only), then the event, then a tree kill after 10 s. Recording: the capture
+sidecar's WASAPI backend (process loopback excluding its own tree; on builds without it, default-output loopback reopened on a
+device change with silence for the gap). File renames that may hit an open file go through `fsutil.replace_retry`; names from titles
+through `fsutil.safe_filename` (Windows rules on every OS so synced vaults match). Not on Windows: Nemotron, noise suppression, echo
+cancellation, one-window video, desktop calendar, Phonon, narration voices, encryption at rest (no sqlcipher3 wheel). CI job `windows`
+and smoke-windows.yml (Release prerequisite).
 
 Candidates next: offline installer (pre-seeded uv cache). Flathub is on hold (Corey, 2026-09-29).
 
