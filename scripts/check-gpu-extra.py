@@ -15,6 +15,10 @@ import sys
 
 MODULES = ["torch", "torchaudio", "whisperx", "pyannote.audio", "nemo.collections.asr", "onnx_asr"]
 DISTS = ["torch", "whisperx", "pyannote.audio", "nemo-toolkit", "lightning", "onnx-asr"]
+if sys.platform == "win32":  # NeMo is not in the gpu extra there (pyproject marker)
+    MODULES.remove("nemo.collections.asr")
+    DISTS.remove("nemo-toolkit")
+    DISTS.remove("lightning")  # only NeMo brings it
 
 
 def main() -> int:

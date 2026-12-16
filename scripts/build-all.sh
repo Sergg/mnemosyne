@@ -1,9 +1,13 @@
 #!/bin/bash
 # Called by Tauri's beforeBuildCommand. Produces everything the bundle needs.
+# Runs on Linux, macOS and Windows (Git Bash; Tauri runs beforeBuildCommand through cmd, which
+# finds bash on the runner's PATH).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
+# shellcheck source=platform.sh
+source "$SCRIPT_DIR/platform.sh"
 
 echo "--- Frontend ---"
 (cd "$PROJECT_ROOT" && pnpm build)
@@ -18,7 +22,9 @@ bash "$SCRIPT_DIR/stage-backend.sh"
 echo "--- uv sidecar ---"
 bash "$SCRIPT_DIR/fetch-uv.sh"
 
-if [ "$(uname -s)" = "Darwin" ]; then
+# macOS and Windows bundle ffmpeg and record through the capture sidecar (Core Audio, WASAPI);
+# Linux uses the system ffmpeg and pw-record.
+if is_macos || is_windows; then
   echo "--- ffmpeg and ffprobe sidecars ---"
   bash "$SCRIPT_DIR/fetch-ffmpeg.sh"
   echo "--- audio capture sidecar ---"

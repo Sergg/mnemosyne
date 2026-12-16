@@ -9,7 +9,9 @@ entry for its own bundle type (linux-x86_64-deb, ...); plain linux-x86_64 is the
 AppImage, used by builds that do not know their bundle type.
 
 The Mac app is `*.app.tar.gz` (+ .sig) in the same directory and becomes `darwin-aarch64`.
-It is optional here (a Linux-only directory still works); the Release workflow checks it is there.
+The Windows NSIS installer is `*-setup.exe` (+ .sig) and becomes `windows-x86_64` (Tauri's updater
+runs the installer itself for NSIS). Both are optional here (a Linux-only directory still works);
+the Release workflow checks they are there.
 """
 
 import json
@@ -43,15 +45,20 @@ def main() -> int:
         print("no AppImage found", file=sys.stderr)
         return 1
     platforms["linux-x86_64"] = platforms["linux-x86_64-appimage"]
-    mac = sorted(dist.glob("*.app.tar.gz"))
-    if mac:
-        sig = mac[0].with_name(mac[0].name + ".sig")
+    for platform, pattern in (
+        ("darwin-aarch64", "*.app.tar.gz"),
+        ("windows-x86_64", "*-setup.exe"),
+    ):
+        found = sorted(dist.glob(pattern))
+        if not found:
+            continue
+        sig = found[0].with_name(found[0].name + ".sig")
         if not sig.is_file():
-            print(f"missing signature for {mac[0].name}", file=sys.stderr)
+            print(f"missing signature for {found[0].name}", file=sys.stderr)
             return 1
-        platforms["darwin-aarch64"] = {
+        platforms[platform] = {
             "signature": sig.read_text().strip(),
-            "url": f"https://github.com/{REPO}/releases/download/{tag}/{mac[0].name}",
+            "url": f"https://github.com/{REPO}/releases/download/{tag}/{found[0].name}",
         }
     manifest = {
         "version": tag.removeprefix("v"),

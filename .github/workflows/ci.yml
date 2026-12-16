@@ -340,6 +340,113 @@ jobs:
       # is skipped here (it runs on Linux). --no-fail-fast shows every other result.
       - run: cargo test --no-fail-fast --manifest-path link/Cargo.toml -- --skip found_on_the_local_network
 
+  windows:
+    name: "Windows: backend tests, sidecars and shell check"
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash # Git Bash: the scripts/*.sh are bash
+    env:
+      # The shell starts the backend with PYTHONUTF8=1 (no cp1252 for open() without encoding=).
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v7
+      # .gitattributes: every text file LF in the checkout too (core.autocrlf is true on the runner).
+      - name: The checkout has no CRLF
+        run: |
+          crlf="$(git ls-files --eol | grep 'w/crlf' || true)"
+          if [ -n "$crlf" ]; then
+            echo "$crlf"
+            echo "::error::files checked out with CRLF: see .gitattributes"
+            exit 1
+          fi
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src-tauri
+            link
+            capture
+      # The app's own pinned ffmpeg (scripts/fetch-ffmpeg.sh), on PATH for the tests. It must have
+      # what screen recording and the encoders need.
+      - name: ffmpeg (the pinned build the app bundles)
+        run: |
+          bash scripts/fetch-ffmpeg.sh
+          mkdir -p "$RUNNER_TEMP/ffmpeg"
+          cp src-tauri/binaries/ffmpeg-x86_64-pc-windows-msvc.exe "$RUNNER_TEMP/ffmpeg/ffmpeg.exe"
+          cp src-tauri/binaries/ffprobe-x86_64-pc-windows-msvc.exe "$RUNNER_TEMP/ffmpeg/ffprobe.exe"
+          ff="$RUNNER_TEMP/ffmpeg/ffmpeg.exe"
+          "$ff" -hide_banner -filters | grep -q ddagrab
+          for enc in libx264 h264_nvenc h264_qsv h264_amf libopus; do
+            "$ff" -hide_banner -encoders | grep -qw "$enc" || { echo "::error::ffmpeg has no $enc"; exit 1; }
+          done
+          cygpath -w "$RUNNER_TEMP/ffmpeg" >> "$GITHUB_PATH"
+      - name: Sync (no GPU or ONNX extras; ML is faked in tests)
+        working-directory: backend
+        run: uv sync --frozen --group dev
+      # The sidecar's own tests first (WAV writer, resampler, fake sources; WASAPI where the runner
+      # has an endpoint), and clippy, since the Linux capture job never compiles the Windows code.
+      - name: Clippy (capture sidecar, Windows code)
+        run: cargo clippy --locked --all-targets --manifest-path capture/Cargo.toml -- -D warnings
+      - name: Test the capture sidecar
+        run: cargo test --locked --manifest-path capture/Cargo.toml
+      # Backend tests that drive the capture sidecar find this debug build (capture/target/debug).
+      - name: Build the capture sidecar
+        run: cargo build --locked --manifest-path capture/Cargo.toml
+      # A profile and temp folder with Cyrillic in the path, like C:\Users\Сергей (spec risk 4):
+      # Path.home() reads USERPROFILE, tmp_path reads TEMP. Tests that name PipeWire, /proc,
+      # systemd or libc carry the linux_only marker (conftest).
+      - name: Test (non-ASCII home and temp folder)
+        working-directory: backend
+        run: |
+          home="$(cygpath -w "$RUNNER_TEMP")\\Сергей"
+          mkdir -p "$(cygpath -u "$home")/tmp"
+          export USERPROFILE="$home" HOME="$home" TEMP="$home\\tmp" TMP="$home\\tmp"
+          uv run --frozen python -c "import pathlib, tempfile; print(pathlib.Path.home(), tempfile.gettempdir())"
+          uv run --frozen pytest -q -rfE -o faulthandler_timeout=60
+      # The Python side of the shared vectors, regenerated here: the formats must make the same
+      # bytes on Windows. CR is stripped first (the make_* scripts write text mode, CRLF here);
+      # the tests above read the committed files byte for byte.
+      - name: Vectors are reproducible on Windows
+        working-directory: backend
+        run: |
+          for s in publication guest live records; do
+            uv run --frozen python "scripts/make_${s}_vectors.py"
+          done
+          status=0
+          for f in tests/vectors/*.json; do
+            if ! cmp -s <(git show "HEAD:backend/$f") <(tr -d '\r' < "$f"); then
+              echo "::error::$f differs when made on Windows"
+              status=1
+            fi
+          done
+          git checkout -- tests/vectors
+          exit $status
+      - name: Stage bundle inputs (tauri-build verifies sidecar and resource paths)
+        run: |
+          bash scripts/stage-backend.sh
+          bash scripts/fetch-uv.sh
+          mkdir -p src-tauri/resources/web
+          triple="$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')"
+          test "$triple" = x86_64-pc-windows-msvc
+          # ffmpeg and ffprobe are already there (fetch-ffmpeg.sh above); the sidecars only have
+          # to exist here, the steps above and below build and test them.
+          for name in mnemosyne-link mnemosyne-capture; do
+            touch "src-tauri/binaries/$name-$triple.exe"
+          done
+          ls -la src-tauri/binaries
+      - run: cargo check --manifest-path src-tauri/Cargo.toml
+      - run: cargo clippy --manifest-path link/Cargo.toml --all-targets -- -D warnings
+      # mDNS discovery needs multicast, which hosted VMs do not pass (skipped on macOS too).
+      - run: cargo test --no-fail-fast --manifest-path link/Cargo.toml -- --skip found_on_the_local_network
+
   link:
     name: Remote-access link (iroh tunnel)
     runs-on: ubuntu-24.04

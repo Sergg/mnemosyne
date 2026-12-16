@@ -29,9 +29,10 @@ def _run(dist: Path, notes: Path | None = None):
     return subprocess.run(args, capture_output=True, text=True)
 
 
-def test_linux_and_mac_platforms(tmp_path):
+def test_linux_mac_and_windows_platforms(tmp_path):
     _linux(tmp_path)
     _bundle(tmp_path, "Mnemosyne_1.2.3_aarch64.app.tar.gz", "sig-mac")
+    _bundle(tmp_path, "Mnemosyne_1.2.3_x64-setup.exe", "sig-win")
     _bundle(tmp_path, "Mnemosyne_1.2.3_aarch64.dmg")  # a download, not an update
     notes = tmp_path / "notes.md"
     notes.write_text("Hello\n")
@@ -47,6 +48,7 @@ def test_linux_and_mac_platforms(tmp_path):
         "linux-x86_64-rpm",
         "linux-x86_64",
         "darwin-aarch64",
+        "windows-x86_64",
     ]
     assert p["linux-x86_64-appimage"] == {
         "signature": "sig-appimage",
@@ -59,6 +61,10 @@ def test_linux_and_mac_platforms(tmp_path):
         "signature": "sig-mac",
         "url": f"{BASE}/Mnemosyne_1.2.3_aarch64.app.tar.gz",
     }
+    assert p["windows-x86_64"] == {
+        "signature": "sig-win",
+        "url": f"{BASE}/Mnemosyne_1.2.3_x64-setup.exe",
+    }
 
 
 def test_linux_only_directory_still_works(tmp_path):
@@ -66,12 +72,22 @@ def test_linux_only_directory_still_works(tmp_path):
     assert _run(tmp_path).returncode == 0
     m = json.loads((tmp_path / "latest.json").read_text())
     assert "darwin-aarch64" not in m["platforms"]
+    assert "windows-x86_64" not in m["platforms"]
     assert m["notes"] == ""
 
 
 def test_mac_bundle_without_signature_fails(tmp_path):
     _linux(tmp_path)
     _bundle(tmp_path, "Mnemosyne_1.2.3_aarch64.app.tar.gz")
+    r = _run(tmp_path)
+    assert r.returncode == 1
+    assert "missing signature" in r.stderr
+    assert not (tmp_path / "latest.json").exists()
+
+
+def test_windows_installer_without_signature_fails(tmp_path):
+    _linux(tmp_path)
+    _bundle(tmp_path, "Mnemosyne_1.2.3_x64-setup.exe")
     r = _run(tmp_path)
     assert r.returncode == 1
     assert "missing signature" in r.stderr

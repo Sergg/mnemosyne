@@ -1,7 +1,7 @@
 name: Release
 
-# Tag a commit `vX.Y.Z` to build the Linux bundles and the signed Mac app and attach them to a GitHub
-# release. Run by hand (workflow_dispatch, no tag) it is a dry run: everything is built and uploaded as
+# Tag a commit `vX.Y.Z` to build the Linux bundles, the signed Mac app and the Windows installer and
+# attach them to a GitHub release. Run by hand (workflow_dispatch, no tag) it is a dry run: everything is built and uploaded as
 # artifacts (the `assemble` job's latest.json and SHA256SUMS included) and nothing is attached.
 on:
   push:
@@ -130,6 +130,75 @@ jobs:
       - name: First launch, playback, transcription
         run: bash scripts/smoke-macos.sh "$(ls -d src-tauri/target/release/bundle/macos/*.app)"
 
+  windows:
+    name: Build the Windows installer (NSIS + updater signature)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash # Git Bash; tauri's beforeBuildCommand (bash scripts/build-all.sh) finds this bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src-tauri
+            link
+            capture
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # beforeBuildCommand (scripts/build-all.sh) builds the web app, stages the backend, fetches uv
+      # and ffmpeg and builds the link and capture sidecars (all .exe with the target triple).
+      - name: Build the installer
+        env:
+          # Signs the updater artifact (the setup .exe's .sig), the same key as the other bundles.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: >
+          pnpm tauri build --bundles nsis
+          --config '{"bundle":{"createUpdaterArtifacts":true}}'
+      # Authenticode (docs/plans/2026-12-16-windows.md 11.2): tester builds are unsigned. For the public
+      # release, Azure Trusted Signing signs the installer, mnemosyne.exe and every sidecar (uv, link,
+      # capture, ffmpeg, ffprobe); the sidecars and mnemosyne.exe must be signed BEFORE NSIS packs them
+      # (bundle.windows.signCommand in tauri.windows.conf.json does that), and the updater .sig must be
+      # made after the installer is signed. Sketch:
+      # - name: Azure Trusted Signing
+      #   uses: azure/trusted-signing-action@v0
+      #   with:
+      #     azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+      #     azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+      #     azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+      #     endpoint: https://<region>.codesigning.azure.net/
+      #     trusted-signing-account-name: <account>
+      #     certificate-profile-name: <profile>
+      #     files-folder: src-tauri/target/release/bundle/nsis
+      #     files-folder-filter: exe
+      - name: Collect artifacts
+        run: |
+          version="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          mkdir -p dist
+          nsis=src-tauri/target/release/bundle/nsis
+          ls -la "$nsis"
+          setup="Mnemosyne_${version}_x64-setup.exe"
+          # The names the release page, docs and updater-manifest.py (windows-x86_64) expect.
+          test -f "$nsis/$setup"
+          test -f "$nsis/$setup.sig"
+          cp "$nsis/$setup" "$nsis/$setup.sig" dist/
+          ls -la dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mnemosyne-windows
+          path: dist/*
+
+  smoke-windows:
+    needs: windows
+    uses: ./.github/workflows/smoke-windows.yml
+
   smoke:
     needs: bundle
     uses: ./.github/workflows/smoke.yml
@@ -177,7 +246,7 @@ jobs:
   # workflow_dispatch shows what a tag would publish (artifact mnemosyne-release-extra).
   assemble:
     name: latest.json and SHA256SUMS
-    needs: [bundle, macos, flatpak]
+    needs: [bundle, macos, windows, flatpak]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -188,6 +257,10 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: mnemosyne-macos
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: mnemosyne-windows
           path: dist
       - uses: actions/download-artifact@v8
         with:
@@ -200,9 +273,10 @@ jobs:
           echo "tag: $tag"
           cp flatpak-out/mnemosyne.flatpak "dist/Mnemosyne_${tag#v}_x86_64.flatpak"
           python3 scripts/updater-manifest.py "$tag" dist "docs/releases/$tag.md"
-          # The Mac app must be in the manifest: without it the updater would skip every Mac.
-          jq -e '.platforms["darwin-aarch64"] and .platforms["linux-x86_64"]' dist/latest.json
-          (cd dist && sha256sum *.AppImage *.deb *.rpm *.flatpak *.dmg *.app.tar.gz > SHA256SUMS)
+          # The Mac app and the Windows installer must be in the manifest: without them the updater
+          # would skip every Mac or PC.
+          jq -e '.platforms["darwin-aarch64"] and .platforms["windows-x86_64"] and .platforms["linux-x86_64"]' dist/latest.json
+          (cd dist && sha256sum *.AppImage *.deb *.rpm *.flatpak *.dmg *.app.tar.gz *-setup.exe > SHA256SUMS)
           cat dist/latest.json
           cat dist/SHA256SUMS
           mkdir -p extra
@@ -215,7 +289,7 @@ jobs:
   release:
     name: Attach to the GitHub release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [assemble, smoke, gpu-extra, phonon]
+    needs: [assemble, smoke, smoke-windows, gpu-extra, phonon]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -226,6 +300,10 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: mnemosyne-macos
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: mnemosyne-windows
           path: dist
       - uses: actions/download-artifact@v8
         with:

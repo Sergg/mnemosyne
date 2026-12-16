@@ -1,0 +1,62 @@
+# Line endings: every text file is LF in the repository AND in every checkout, whatever
+# core.autocrlf says (Windows runners and Git for Windows default it to true). Bash scripts with
+# CRLF fail in Git Bash, and tests compare bytes (docs/plans/2026-12-16-windows.md, risk 6).
+* text=auto eol=lf
+
+# Sources and scripts, explicitly (text=auto would guess the same; this keeps a stray NUL byte
+# from turning one of them into "binary" and back).
+*.sh        text eol=lf
+*.py        text eol=lf
+*.rs        text eol=lf
+*.ts        text eol=lf
+*.js        text eol=lf
+*.mjs       text eol=lf
+*.svelte    text eol=lf
+*.html      text eol=lf
+*.css       text eol=lf
+*.json      text eol=lf
+*.toml      text eol=lf
+*.yml       text eol=lf
+*.yaml      text eol=lf
+*.md        text eol=lf
+*.txt       text eol=lf
+*.svg       text eol=lf
+*.xml       text eol=lf
+*.plist     text eol=lf
+*.service   text eol=lf
+*.timer     text eol=lf
+*.example   text eol=lf
+Dockerfile  text eol=lf
+Caddyfile   text eol=lf
+.python-version text eol=lf
+.nvmrc      text eol=lf
+
+# Windows-only scripts, if any are ever added, want CRLF.
+*.bat       text eol=crlf
+*.cmd       text eol=crlf
+
+# Lock files are checked byte for byte (uv sync --frozen, pnpm --frozen-lockfile, cargo --locked).
+*.lock          -text
+pnpm-lock.yaml  -text
+
+# Committed build outputs and test vectors: never converted, never diffed as text. CI rebuilds
+# them and diffs the bytes; the Python and TypeScript sides read the vectors byte for byte.
+backend/tests/vectors/**                   -text
+backend/mnemosyne/api/static/viewer/**     -text
+backend/mnemosyne/api/static/guest/**      -text
+src/lib/notes/pkg/**                       -text
+guest/pkg/**                               -text
+
+# Binary by type.
+*.png   binary
+*.ico   binary
+*.icns  binary
+*.webp  binary
+*.jpg   binary
+*.jpeg  binary
+*.ogg   binary
+*.wav   binary
+*.wasm  binary
+*.db    binary
+*.zip   binary
+*.exe   binary

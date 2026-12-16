@@ -1,0 +1,99 @@
+name: Smoke test (Windows)
+
+# Installs the NSIS installer silently on windows-latest and runs scripts/smoke-windows.sh against the
+# installed app: sidecars and resources in place, first launch (uv installs the backend), Ogg playback
+# in WebView2, a CPU transcription of the sample meeting, and an uninstall that keeps the data.
+#
+# Called by the Release workflow after its `windows` job (artifact mnemosyne-windows of that run).
+# On a pull request, or run by hand without a run id, it builds an installer first (no updater
+# signature) and keeps it as an artifact for testers. Run by hand with a Release run's id, it tests
+# that run's installer without building.
+on:
+  workflow_call:
+    inputs:
+      called:
+        description: "Called by another workflow, which built the installer in this run"
+        type: boolean
+        default: true
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Release workflow run whose mnemosyne-windows artifact to test (blank: build one here)"
+        required: false
+        default: ""
+  pull_request:
+    paths:
+      - "src-tauri/**"
+      - "capture/**"
+      - "link/**"
+      - "scripts/**"
+      - "backend/pyproject.toml"
+      - "backend/uv.lock"
+      - "backend/mnemosyne/**"
+      - "src/**"
+      - ".github/workflows/smoke-windows.yml"
+
+permissions:
+  contents: read
+  actions: read # artifacts of another run
+
+jobs:
+  build:
+    name: Build the installer
+    # Not when called (the caller built it) and not when given a run id to test.
+    if: ${{ !inputs.called && !inputs.run_id }}
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src-tauri
+            link
+            capture
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # beforeBuildCommand (scripts/build-all.sh) builds the web app, stages the backend, fetches uv
+      # and ffmpeg and builds the link and capture sidecars. No updater signature (no key here).
+      - name: Build the installer
+        run: pnpm tauri build --bundles nsis
+      - name: Collect
+        run: |
+          mkdir -p dist
+          cp src-tauri/target/release/bundle/nsis/*-setup.exe dist/
+          ls -la dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mnemosyne-windows
+          path: dist/*
+          retention-days: 7
+
+  smoke:
+    name: Install, first launch, playback, transcription, uninstall
+    needs: build
+    # Runs after a build here, or without one (skipped) when called or given a run id.
+    if: ${{ !cancelled() && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: mnemosyne-windows
+          path: dist
+          run-id: ${{ inputs.run_id || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Smoke test
+        run: bash scripts/smoke-windows.sh "$(ls dist/*-setup.exe | head -n 1)"
