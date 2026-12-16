@@ -14,7 +14,7 @@ suppressor. DeepFilterNet aborts its process when it falls behind; being its own
 leaves the canceller and any recording of it alone, and a plain copy takes the visible source over.
 
 On a Mac there is no PipeWire: echo cancellation is Apple's voice processing on the microphone
-being recorded (the capture sidecar's `--voice-processing`, audio/coreaudio.py). "Running" then
+being recorded (the capture sidecar's `--voice-processing`, audio/sidecar.py). "Running" then
 only means the next recordings of a microphone go through it; there is no process, no separate
 source, no microphone to pick and no noise suppressor behind it (voice processing turns noise
 down by itself).
@@ -53,6 +53,12 @@ MODULE_PATHS = (
     "/usr/lib/aarch64-linux-gnu/pipewire-0.3/libpipewire-module-echo-cancel.so",
 )
 
+
+# Windows has neither PipeWire nor voice processing in the capture helper yet (plan §7.3).
+WINDOWS_UNSUPPORTED = (
+    "Echo cancellation is not supported on Windows yet. Use headphones in calls, so the "
+    "microphone does not pick up the other side from your speakers."
+)
 
 # PipeWire node names are plain identifiers; anything else is not put into the module args.
 _NODE_NAME = re.compile(r"^[A-Za-z0-9_.:@+-]+$")
@@ -195,10 +201,12 @@ class EchoCancelManager:
     # ---- capability ----------------------------------------------------
 
     def supported(self) -> tuple[bool, str | None]:
+        if sys.platform == "win32":
+            return False, WINDOWS_UNSUPPORTED
         if sys.platform == "darwin":
-            from . import coreaudio
+            from . import sidecar
 
-            return coreaudio.voice_processing_supported()
+            return sidecar.voice_processing_supported()
         if shutil.which(self.pw_cli) is None:
             return False, "pw-cli not found (PipeWire tools not installed)"
         if not any(Path(p).is_file() for p in MODULE_PATHS):
@@ -232,6 +240,8 @@ class EchoCancelManager:
         (`mic`, `denoise` and `make_default` do not apply)."""
         if sys.platform == "darwin":
             return self._start_mac()
+        if sys.platform == "win32":
+            return EchoCancelStatus(False, WINDOWS_UNSUPPORTED, False, None)
         mic = valid_mic(mic)
         ok, reason = self.supported()
         if not ok:
@@ -334,7 +344,7 @@ class EchoCancelManager:
             logger.info("Default source given back to %s", previous)
 
     def _start_mac(self) -> EchoCancelStatus:
-        from . import coreaudio
+        from . import sidecar
 
         ok, reason = self.supported()
         if not ok:
@@ -343,13 +353,13 @@ class EchoCancelManager:
         logger.info("Echo cancellation: microphones are recorded through voice processing")
         self._set_mac(True)
         self.mic, self.denoise, self.denoise_error = None, None, None
-        return EchoCancelStatus(True, None, coreaudio.voice_processing(), None)
+        return EchoCancelStatus(True, None, sidecar.voice_processing(), None)
 
     def _set_mac(self, on: bool) -> None:
-        from . import coreaudio
+        from . import sidecar
 
         self._mac_on = on
-        coreaudio.set_voice_processing(on)
+        sidecar.set_voice_processing(on)
 
     async def _watch(self, chain: asyncio.subprocess.Process) -> None:
         """DeepFilterNet aborts the process it runs in once it falls a second behind (a computer
@@ -448,6 +458,8 @@ class EchoCancelManager:
         ok, reason = self.supported()
         if sys.platform == "darwin":
             return EchoCancelStatus(ok, reason, ok and self._mac_on, None)
+        if sys.platform == "win32":
+            return EchoCancelStatus(False, reason, False, None)
         node = await asyncio.to_thread(find_source_node) if ok else None
         active = self.active and node is not None
         listening = None

@@ -17,15 +17,8 @@ logger = logging.getLogger(__name__)
 
 
 def rss_mb() -> float:
-    """This process's resident memory, in MB."""
+    """This process's resident memory, in MB (psutil: Linux, the Mac and Windows)."""
     try:
-        with open("/proc/self/status") as f:
-            for line in f:
-                if line.startswith("VmRSS:"):
-                    return int(line.split()[1]) / 1024
-    except OSError:
-        pass
-    try:  # no /proc (macOS)
         import psutil
 
         return psutil.Process().memory_info().rss / (1024 * 1024)
@@ -49,6 +42,8 @@ def release_memory() -> None:
                 torch.cuda.empty_cache()
         except Exception:
             logger.debug("CUDA cache not emptied", exc_info=True)
+    if not sys.platform.startswith("linux"):
+        return
     try:
         ctypes.CDLL("libc.so.6").malloc_trim(0)
     except (OSError, AttributeError):  # not glibc

@@ -15,6 +15,8 @@ from pathlib import Path
 
 import httpx
 
+from ..fsutil import replace_retry
+
 logger = logging.getLogger(__name__)
 
 ProgressFn = Callable[[int, int], None]  # bytes done, bytes total (0 when unknown)
@@ -64,7 +66,7 @@ def fetch(folder: Path, item: Download, progress: ProgressFn | None = None) -> P
     if digest.hexdigest() != item.sha256:
         part.unlink(missing_ok=True)
         raise DownloadError(f"{item.name} did not match its checksum; not used")
-    part.replace(dest)
+    replace_retry(part, dest)
     return dest
 
 
@@ -84,4 +86,4 @@ def extract(archive: Path, members: dict[str, str], folder: Path) -> None:
                 while chunk := src.read(1 << 20):
                     f.write(chunk)
             tmp.chmod(info.mode & 0o755 or 0o644)
-            tmp.replace(out)
+            replace_retry(tmp, out)

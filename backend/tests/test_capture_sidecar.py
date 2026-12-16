@@ -6,7 +6,6 @@ recovery can repair after a hard kill. These tests drive the real binary with it
 
 import json
 import os
-import signal
 import subprocess
 import time
 import wave
@@ -14,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from mnemosyne import procs
 from mnemosyne.audio.capture import wav_header
 from mnemosyne.services.recovery import repair_wav
 from mnemosyne.transcription.live import WavTail
@@ -63,16 +63,16 @@ def test_header_is_the_placeholder_pw_record_gets_and_the_file_can_be_tailed(tmp
         assert len(samples) >= 4800
         assert int(abs(samples).max()) > 1000  # the tone is there
     finally:
-        proc.terminate()
+        procs.request_stop(proc.pid)  # SIGTERM; Windows: its stop event
         proc.wait(timeout=10)
     assert proc.returncode == 0
 
 
-def test_sigterm_leaves_final_sizes(tmp_path):
+def test_a_stop_request_leaves_final_sizes(tmp_path):
     out = tmp_path / "a.wav"
     proc = _start(out)
     _wait_for_size(out, 44 + 2 * 9600)
-    proc.send_signal(signal.SIGTERM)
+    assert procs.request_stop(proc.pid)  # SIGTERM; Windows: its stop event
     assert proc.wait(timeout=10) == 0
     data = out.read_bytes()
     seconds = repair_wav(out, fix=False)

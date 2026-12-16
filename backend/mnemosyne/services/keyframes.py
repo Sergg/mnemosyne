@@ -22,6 +22,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ..fsutil import replace_retry
 from ..models.session import Keyframe, Session, VideoSegment, keyframe_sha
 from .notes_media import SHA, _checked, dimensions, sniff
 
@@ -91,7 +92,7 @@ def store_image(app: AppContext, session_id: str, data: bytes) -> str:
         part = base / f"{sha}.{kind}.part"
         part.write_bytes(data)
         final = base / f"{sha}.{kind}"
-        os.replace(part, final)
+        replace_retry(part, final)
         if app.settings.encrypt_at_rest and app.file_key is not None:
             encrypt_file(final, app.file_key)
     return f"{sha}.{kind}@{size[0]}x{size[1]}"
@@ -260,7 +261,7 @@ def move_session(app: AppContext, src: str, dst: str) -> int:
         if file.is_file() and not file.name.endswith(".part"):
             dest = target / file.name
             if not dest.exists():
-                os.replace(file, dest)
+                replace_retry(file, dest)
                 moved += 1
     remove_session(app, src)
     return moved

@@ -15,8 +15,9 @@ from pathlib import Path
 
 import numpy as np
 
+from .. import procs
 from ..models.base import ApiModel
-from .capture import AudioDevice, build_record_command
+from .capture import AudioDevice, build_record_command, end_process
 
 logger = logging.getLogger(__name__)
 
@@ -54,22 +55,20 @@ def read_wav(path: Path) -> tuple[np.ndarray, int]:
 
 
 async def _record_for(device: AudioDevice, path: Path, seconds: float, node_name: str):
-    if sys.platform == "darwin":
-        from . import coreaudio
+    if sys.platform != "linux":
+        from . import sidecar
 
-        cmd = coreaudio.build_record_command(device, path, 48000, 1, "s16", log=False)
+        cmd = sidecar.build_record_command(device, path, 48000, 1, "s16", log=False)
     else:
         cmd = build_record_command(device, path, 48000, 1, "s16", node_name=node_name)
     proc = await asyncio.create_subprocess_exec(
-        *cmd, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL
+        *cmd,
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+        **procs.no_window_kwargs(),
     )
     await asyncio.sleep(seconds)
-    proc.terminate()
-    try:
-        await asyncio.wait_for(proc.wait(), timeout=3)
-    except TimeoutError:
-        proc.kill()
-        await proc.wait()
+    await end_process(proc, grace=3)
 
 
 async def sample_level(device: AudioDevice, seconds: float = 1.0) -> Level:
@@ -85,8 +84,8 @@ async def sample_level(device: AudioDevice, seconds: float = 1.0) -> Level:
 
 def linked_sources(node_name: str) -> list[str]:
     """Ports feeding the given node, from `pw-link -l` (e.g. "alsa_output...:monitor_FL").
-    There is no such graph on a Mac."""
-    if sys.platform == "darwin":
+    There is no such graph on a Mac or Windows."""
+    if sys.platform != "linux":
         return []
     try:
         out = subprocess.run(["pw-link", "-l"], capture_output=True, text=True, timeout=5).stdout
@@ -140,12 +139,31 @@ def _tone_wav(path: Path, rate: int = 48000, seconds: float = 0.6, amplitude: fl
         w.writeframes(np.concatenate([silence, pcm, silence]).tobytes())
 
 
+def _no_tone(message: str) -> SelfTestResult:
+    return SelfTestResult(
+        passed=False,
+        tone_detected=False,
+        tone_snr_db=0.0,
+        level=Level(rms_db=FLOOR_DB, peak_db=FLOOR_DB),
+        linked_from=[],
+        captures_monitor=False,
+        message=message,
+    )
+
+
 async def self_test(sink: AudioDevice) -> SelfTestResult:
     """Record `sink` exactly as a recording would, play a quiet tone through it, and
     report whether the tone was captured and where the recorder was connected.
 
-    On a Mac nothing is played (never audio the person did not ask for) and nothing is recorded:
-    the person plays something and watches the System audio meter."""
+    On a Mac and Windows nothing is played (never audio the person did not ask for) and nothing
+    is recorded: the person plays something and watches the System audio meter."""
+    if sys.platform == "win32":
+        return _no_tone(
+            "Mnemosyne plays no test sound on Windows. Play something (a video, music) and "
+            "watch the System audio meter: if it moves, system audio is being captured. "
+            "If it stays flat, check that the output device chosen here is the one Windows "
+            "plays through (Settings > System > Sound > Output)."
+        )
     if sys.platform == "darwin":
         return SelfTestResult(
             passed=False,
@@ -183,12 +201,7 @@ async def self_test(sink: AudioDevice) -> SelfTestResult:
             await asyncio.wait_for(play.wait(), timeout=10)
             await asyncio.sleep(0.4)
         finally:
-            proc.terminate()
-            try:
-                await asyncio.wait_for(proc.wait(), timeout=3)
-            except TimeoutError:
-                proc.kill()
-                await proc.wait()
+            await end_process(proc, grace=3)
         pcm, rate = read_wav(rec_path) if rec_path.exists() else (np.zeros(0, np.int16), 48000)
 
     snr = tone_level(pcm, rate) if pcm.size else 0.0

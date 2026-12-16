@@ -1,4 +1,4 @@
-"""Recording on a Mac through the capture sidecar (audio/coreaudio.py).
+"""Recording on a Mac through the capture sidecar (audio/sidecar.py).
 
 `sys.platform` is monkeypatched to "darwin" and MNEMOSYNE_CAPTURE_BIN points at a stub script
 that prints a sample macOS device list. The recording tests wrap the REAL sidecar (capture/,
@@ -18,10 +18,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from mnemosyne.audio import capture, coreaudio, levels
+from mnemosyne.audio import capture, levels, sidecar
 from mnemosyne.audio.capture import AudioDevice
 from mnemosyne.transcription.live import WavTail
 from tests.test_capture_sidecar import BIN
+
+ON_WINDOWS = sys.platform == "win32"
 
 SAMPLE_DEVICES = [
     {
@@ -62,7 +64,10 @@ def _script(path: Path, body: str) -> Path:
 
 def _stub(tmp_path, *, devices=SAMPLE_DEVICES, doctor=None, delegate: Path | None = None) -> Path:
     """A stand-in `mnemosyne-capture`: `devices` and `doctor` print canned JSON; everything else
-    runs `delegate` (the real binary) when given, else fails."""
+    runs `delegate` (the real binary) when given, else fails. A /bin/sh script: Windows cannot
+    run it (tests/test_windows_capture.py fakes the sidecar's answers there instead)."""
+    if ON_WINDOWS:  # the real OS: tests pretend to be a Mac
+        pytest.skip("the stand-in capture helper is a /bin/sh script")
     doctor = {"version": "0", "real_capture": True} if doctor is None else doctor
     rest = f'exec "{delegate}" "$@"' if delegate else "echo stub cannot record >&2; exit 2"
     return _script(
@@ -88,9 +93,9 @@ def mac(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.delenv("MNEMOSYNE_CAPTURE_FAKE", raising=False)
     monkeypatch.setenv("MNEMOSYNE_CAPTURE_BIN", str(_stub(tmp_path)))
-    monkeypatch.setattr(coreaudio, "_data_dir", None)
-    monkeypatch.setattr(coreaudio, "_voice_processing", False)
-    monkeypatch.setattr(coreaudio, "_vp_checked", {})
+    monkeypatch.setattr(sidecar, "_data_dir", None)
+    monkeypatch.setattr(sidecar, "_voice_processing", False)
+    monkeypatch.setattr(sidecar, "_vp_checked", {})
     return tmp_path
 
 
@@ -105,15 +110,15 @@ SYSTEM = AudioDevice(id=1, name="system", description="System", media_class="Aud
 
 def test_sidecar_from_env_else_path(monkeypatch, tmp_path):
     monkeypatch.setenv("MNEMOSYNE_CAPTURE_BIN", str(tmp_path / "nope"))
-    assert coreaudio.sidecar() is None  # set but missing: not found, no fall back to PATH
+    assert sidecar.sidecar() is None  # set but missing: not found, no fall back to PATH
     stub = _stub(tmp_path)
     monkeypatch.setenv("MNEMOSYNE_CAPTURE_BIN", str(stub))
-    assert coreaudio.sidecar() == str(stub)
+    assert sidecar.sidecar() == str(stub)
     monkeypatch.delenv("MNEMOSYNE_CAPTURE_BIN")
     monkeypatch.setenv("PATH", str(tmp_path))
-    assert coreaudio.sidecar() == str(stub)
+    assert sidecar.sidecar() == str(stub)
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
-    assert coreaudio.sidecar() is None
+    assert sidecar.sidecar() is None
 
 
 def test_list_devices_parses_the_sidecars_json(mac):
@@ -130,46 +135,46 @@ def test_list_devices_parses_the_sidecars_json(mac):
 def test_list_devices_skips_odd_entries(monkeypatch, mac):
     odd = [*SAMPLE_DEVICES[:1], {"id": "x"}, "nope", {"name": "a"}]
     monkeypatch.setenv("MNEMOSYNE_CAPTURE_BIN", str(_stub(mac, devices=odd)))
-    assert [d.id for d in coreaudio.list_devices()] == [71]
+    assert [d.id for d in sidecar.list_devices()] == [71]
 
 
 def test_list_devices_never_raises(monkeypatch, mac, caplog):
     monkeypatch.setenv("MNEMOSYNE_CAPTURE_BIN", str(mac / "nope"))  # no sidecar
-    assert coreaudio.list_devices() == []
+    assert sidecar.list_devices() == []
     _script(mac / "crash", "echo boom >&2; exit 1\n")
     monkeypatch.setenv("MNEMOSYNE_CAPTURE_BIN", str(mac / "crash"))
-    assert coreaudio.list_devices() == []
+    assert sidecar.list_devices() == []
     _script(mac / "junk", "echo not json\n")
     monkeypatch.setenv("MNEMOSYNE_CAPTURE_BIN", str(mac / "junk"))
-    assert coreaudio.list_devices() == []
+    assert sidecar.list_devices() == []
     _script(mac / "dict", "echo '{}'\n")
     monkeypatch.setenv("MNEMOSYNE_CAPTURE_BIN", str(mac / "dict"))
-    assert coreaudio.list_devices() == []
+    assert sidecar.list_devices() == []
     assert "Cannot list audio devices" in caplog.text
 
 
 def test_list_devices_times_out_quietly(monkeypatch, mac):
     def slow(*a, **k):
-        raise coreaudio.subprocess.TimeoutExpired("mnemosyne-capture", 10)
+        raise sidecar.subprocess.TimeoutExpired("mnemosyne-capture", 10)
 
-    monkeypatch.setattr(coreaudio.subprocess, "run", slow)
-    assert coreaudio.list_devices() == []
+    monkeypatch.setattr(sidecar.subprocess, "run", slow)
+    assert sidecar.list_devices() == []
 
 
 def test_doctor_parses_or_gives_none(monkeypatch, mac):
-    assert coreaudio.doctor() == {"version": "0", "real_capture": True}
-    assert coreaudio.real_capture() is True
+    assert sidecar.doctor() == {"version": "0", "real_capture": True}
+    assert sidecar.real_capture() is True
     monkeypatch.setenv("MNEMOSYNE_CAPTURE_BIN", str(_stub(mac, doctor={"real_capture": False})))
-    assert coreaudio.real_capture() is False
+    assert sidecar.real_capture() is False
     monkeypatch.setenv("MNEMOSYNE_CAPTURE_BIN", str(mac / "nope"))
-    assert coreaudio.doctor() is None and coreaudio.real_capture() is False
+    assert sidecar.doctor() is None and sidecar.real_capture() is False
 
 
 # ---- the command ------------------------------------------------------------------------
 
 
 def test_build_record_command_for_a_microphone(mac):
-    stub = coreaudio.sidecar()
+    stub = sidecar.sidecar()
     cmd = capture.build_record_command(MIC, Path("/r/a.wav"), 48000, 1, "s16", node_name="pw-only")
     assert cmd == [
         stub,
@@ -191,21 +196,21 @@ def test_build_record_command_for_system_audio(mac):
 
 
 def test_the_recorder_logs_to_the_data_dirs_capture_log(mac):
-    coreaudio.configure(mac / "data")
+    sidecar.configure(mac / "data")
     log = mac / "data" / "logs" / "capture.log"
     cmd = capture.build_record_command(MIC, Path("/r/a.wav"), 48000, 1, "s16")
     assert cmd[cmd.index("--log") + 1] == str(log) and cmd[-1] == "/r/a.wav"
     assert log.parent.is_dir()
-    no_log = coreaudio.build_record_command(MIC, Path("/t.wav"), 48000, 1, log=False)
+    no_log = sidecar.build_record_command(MIC, Path("/t.wav"), 48000, 1, log=False)
     assert "--log" not in no_log
 
 
 def test_a_big_capture_log_is_rotated(mac):
-    coreaudio.configure(mac / "data")
-    log = coreaudio.log_path(mac / "data")
+    sidecar.configure(mac / "data")
+    log = sidecar.log_path(mac / "data")
     log.parent.mkdir(parents=True)
-    log.write_bytes(b"x" * (coreaudio.LOG_ROTATE_BYTES + 1))
-    coreaudio.build_record_command(MIC, Path("/r/a.wav"), 48000, 1)
+    log.write_bytes(b"x" * (sidecar.LOG_ROTATE_BYTES + 1))
+    sidecar.build_record_command(MIC, Path("/r/a.wav"), 48000, 1)
     assert not log.exists() and log.with_name("capture.log.1").exists()
 
 
@@ -219,21 +224,21 @@ def test_the_test_only_fake_source_replaces_the_target(monkeypatch, mac):
 
 
 def test_voice_processing_goes_on_microphones_only(monkeypatch, mac):
-    coreaudio.set_voice_processing(True)
+    sidecar.set_voice_processing(True)
     cmd = capture.build_record_command(MIC, Path("/r/a.wav"), 48000, 1, "s16")
     assert cmd[1:5] == ["record", "--target", "BuiltInMicrophoneDevice", "--voice-processing"]
     assert "--voice-processing" not in capture.build_record_command(
         SYSTEM, Path("/r/s.wav"), 48000, 1, "s16"
     )
     # Level meters and the self-test measure the plain microphone.
-    assert "--voice-processing" not in coreaudio.build_record_command(
+    assert "--voice-processing" not in sidecar.build_record_command(
         MIC, Path("/t.wav"), 48000, 1, log=False
     )
     monkeypatch.setenv("MNEMOSYNE_CAPTURE_FAKE", "tone")  # the sidecar refuses it with --fake
     assert "--voice-processing" not in capture.build_record_command(
         MIC, Path("/r/a.wav"), 48000, 1, "s16"
     )
-    coreaudio.set_voice_processing(False)
+    sidecar.set_voice_processing(False)
     monkeypatch.delenv("MNEMOSYNE_CAPTURE_FAKE")
     assert "--voice-processing" not in capture.build_record_command(
         MIC, Path("/r/a.wav"), 48000, 1, "s16"
@@ -258,12 +263,12 @@ async def test_echo_cancellation_on_a_mac_is_voice_processing(monkeypatch, mac):
     st = await m.start("AppleUSBAudioEngine:Vendor:USB Mic:1234:1", denoise=object())
     assert st.supported and st.active and st.reason is None
     assert st.source_node_id is None and st.mic is None and st.denoise is None
-    assert m.active and coreaudio.voice_processing() and not m.raw_source
+    assert m.active and sidecar.voice_processing() and not m.raw_source
     assert (await m.status()).active
     cmd = capture.build_record_command(MIC, Path("/r/a.wav"), 48000, 1, "s16")
     assert "--voice-processing" in cmd
     await m.stop()
-    assert not m.active and not coreaudio.voice_processing()
+    assert not m.active and not sidecar.voice_processing()
     assert not (await m.status()).active
 
 
@@ -278,7 +283,7 @@ async def test_voice_processing_unavailable_says_why(monkeypatch, mac):
     assert m.supported() == (False, reason)
     st = await m.start()
     assert not st.supported and not st.active and st.reason == reason
-    assert not coreaudio.voice_processing()
+    assert not sidecar.voice_processing()
     monkeypatch.setenv("MNEMOSYNE_CAPTURE_BIN", str(mac / "nope"))
     assert m.supported() == (False, "The capture helper (mnemosyne-capture) is not available")
 
@@ -287,16 +292,16 @@ def test_the_doctor_is_asked_once_per_sidecar(monkeypatch, mac):
     (mac / "vp").mkdir()
     monkeypatch.setenv("MNEMOSYNE_CAPTURE_BIN", _vp_stub(mac))
     calls = []
-    real = coreaudio.doctor
-    monkeypatch.setattr(coreaudio, "doctor", lambda: calls.append(1) or real())
-    assert coreaudio.voice_processing_supported() == (True, None)
-    assert coreaudio.voice_processing_supported() == (True, None)
+    real = sidecar.doctor
+    monkeypatch.setattr(sidecar, "doctor", lambda: calls.append(1) or real())
+    assert sidecar.voice_processing_supported() == (True, None)
+    assert sidecar.voice_processing_supported() == (True, None)
     assert len(calls) == 1
     # A helper that does not answer is not remembered.
-    monkeypatch.setattr(coreaudio, "doctor", lambda: None)
-    monkeypatch.setattr(coreaudio, "_vp_checked", {})
-    assert coreaudio.voice_processing_supported() == (False, "The capture helper did not answer")
-    assert coreaudio._vp_checked == {}
+    monkeypatch.setattr(sidecar, "doctor", lambda: None)
+    monkeypatch.setattr(sidecar, "_vp_checked", {})
+    assert sidecar.voice_processing_supported() == (False, "The capture helper did not answer")
+    assert sidecar._vp_checked == {}
 
 
 def test_echo_cancel_api_on_a_mac(client, ctx, monkeypatch, mac):
@@ -314,13 +319,13 @@ def test_echo_cancel_api_on_a_mac(client, ctx, monkeypatch, mac):
     body = client.post("/api/audio/echo-cancel", json={"enabled": True}).json()
     assert body["active"] and body["enabled"] and ctx.settings.echo_cancel
     assert body["source_node_id"] is None and body["mic"] is None and body["pending_mic"] is None
-    assert coreaudio.voice_processing()
+    assert sidecar.voice_processing()
     # Noise suppression (DeepFilterNet) is Linux only.
     r = client.post("/api/audio/echo-cancel", json={"enabled": True, "noise_suppression": True})
     assert r.status_code == 400 and "voice processing" in r.json()["detail"]
 
     body = client.post("/api/audio/echo-cancel", json={"enabled": False}).json()
-    assert not body["active"] and not body["enabled"] and not coreaudio.voice_processing()
+    assert not body["active"] and not body["enabled"] and not sidecar.voice_processing()
 
 
 def test_linux_is_unchanged(monkeypatch, tmp_path):
@@ -363,7 +368,7 @@ def fake_mac(monkeypatch, mac):
     assert BIN is not None
     monkeypatch.setenv("MNEMOSYNE_CAPTURE_BIN", str(_stub(mac, delegate=BIN)))
     monkeypatch.setenv("MNEMOSYNE_CAPTURE_FAKE", "tone")
-    coreaudio.configure(mac / "data")
+    sidecar.configure(mac / "data")
     return mac
 
 
@@ -372,7 +377,7 @@ def fake_mac(monkeypatch, mac):
 async def test_sample_level_goes_through_the_sidecar(fake_mac):
     level = await levels.sample_level(MIC, seconds=1.0)
     assert level.peak_db > -30  # the tone, not silence
-    assert not coreaudio.log_path(fake_mac / "data").exists()  # a meter leaves no log
+    assert not sidecar.log_path(fake_mac / "data").exists()  # a meter leaves no log
 
 
 async def _wait_for_samples(path: Path, count: int, timeout: float = 15.0) -> None:
@@ -415,7 +420,7 @@ async def test_a_recording_through_the_backends_recorder_machinery(fake_mac):
             assert frames == (p.output_path.stat().st_size - 44) // 2
         pcm = np.frombuffer(p.output_path.read_bytes()[44:], dtype=np.int16)
         assert levels.level_of(pcm).peak_db > -30
-    log = coreaudio.log_path(fake_mac / "data").read_text()
+    log = sidecar.log_path(fake_mac / "data").read_text()
     assert log.count(" started") >= 2 and " stopped" in log
 
 
@@ -443,8 +448,8 @@ def test_the_real_binary_lists_no_devices_here_and_its_doctor_parses(monkeypatch
     """Outside a Mac the real sidecar has no devices (so [] is the answer, not an error)."""
     monkeypatch.setenv("MNEMOSYNE_CAPTURE_BIN", str(BIN))
     if sys.platform != "darwin":
-        assert coreaudio.list_devices() == []
-    report = coreaudio.doctor()
+        assert sidecar.list_devices() == []
+    report = sidecar.doctor()
     assert report is not None and "real_capture" in report and "version" in report
     assert json.dumps(report)  # plain JSON
 
@@ -475,7 +480,7 @@ def test_diagnostics_on_a_mac_name_the_helper_and_tail_its_log(client, ctx, monk
     monkeypatch.setattr(sys, "platform", "darwin")
     stub = _stub(tmp_path, doctor={"real_capture": True, "version": "9.9"})
     monkeypatch.setenv("MNEMOSYNE_CAPTURE_BIN", str(stub))
-    log = coreaudio.log_path(ctx.settings.data_dir)
+    log = sidecar.log_path(ctx.settings.data_dir)
     log.parent.mkdir(parents=True, exist_ok=True)
     log.write_text("".join(f"2026-11-09T10:00:{i:02d}Z stats buffers={i}\n" for i in range(30)))
     text = client.get("/api/system/diagnostics").json()["text"]

@@ -123,7 +123,8 @@ async def engine_status(ctx: AppContext = Depends(get_ctx)):
         )
     return VoiceEngine(
         engine=resolve_synthesizer(ctx.settings),
-        installable=tts_install.uv_binary() is not None,
+        installable=tts_install.supported() and tts_install.uv_binary() is not None,
+        supported=tts_install.supported(),
         can_check_voices=voices.can_check(ctx),
         engines=engines,
     )
@@ -134,6 +135,8 @@ async def install_engine(request: InstallRequest, ctx: AppContext = Depends(get_
     """Install a narration engine (an `install_voice_engine` job, several GB). One whose weights
     are not open source (KittenTTS) needs `accept_license`."""
     spec = _engine(request.engine)
+    if not tts_install.supported():
+        raise HTTPException(status_code=409, detail=tts_install.UNSUPPORTED)
     if not spec.open_license and not request.accept_license:
         raise HTTPException(
             status_code=400, detail=f"Accept the {spec.license_name} to install {spec.title}"

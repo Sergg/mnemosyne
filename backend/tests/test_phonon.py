@@ -86,8 +86,13 @@ def own_config(tmp_path, monkeypatch):
     monkeypatch.setenv("MNEMOSYNE_CONFIG_FILE", str(tmp_path / "config.toml"))
 
 
+WINDOWS_NO_SCRIPTS = "the stand-in is a script run by its #! line, which Windows cannot exec"
+
+
 @pytest.fixture
 def stub(tmp_path):
+    if sys.platform == "win32":
+        pytest.skip(WINDOWS_NO_SCRIPTS)
     path = tmp_path / "phonon"
     path.write_text(STUB.format(python=sys.executable))
     path.chmod(0o755)
@@ -307,7 +312,7 @@ FAKE_UV = textwrap.dedent(
 
 
 @pytest.fixture
-def fake_uv(tmp_path, stub, monkeypatch):
+def fake_uv(tmp_path, stub, monkeypatch):  # `stub` skips it on Windows
     path = tmp_path / "uv"
     path.write_text(FAKE_UV.format(python=sys.executable))
     path.chmod(0o755)

@@ -13,7 +13,7 @@ from mnemosyne.services.recovery import _recorders_writing, recorder_owner, stop
 
 
 def _app():
-    return subprocess.Popen(["sleep", "300"])
+    return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"])
 
 
 def _gone(proc):
@@ -296,3 +296,86 @@ def test_mac_notification_never_raises(monkeypatch):
     monkeypatch.setattr(app_watch.sys, "platform", "darwin")
     monkeypatch.setattr(app_watch.subprocess, "run", boom)
     app_watch.notify("a", "b")
+
+
+def test_the_shell_asks_its_backend_to_shut_down(settings, keystore, monkeypatch):
+    """POST /api/system/shutdown (the Windows shell has no SIGTERM to send): the desktop app on
+    this computer only, without the token; the answer comes first, then a clean exit."""
+    from fastapi.testclient import TestClient
+
+    from mnemosyne.api import app_watch
+    from mnemosyne.api.app import create_app
+    from mnemosyne.api.routes import system
+
+    exits = []
+    monkeypatch.setattr(app_watch, "request_exit", lambda: exits.append(time.monotonic()))
+    monkeypatch.setattr(system, "SHUTDOWN_DELAY", 0.05)
+    settings.api_token = "s3cret"
+    app = create_app(settings, keystore=keystore)
+    with TestClient(app, base_url="http://127.0.0.1:8008", client=("127.0.0.1", 50000)) as c:
+        proxied = {"X-Forwarded-For": "100.64.0.7"}
+        assert c.post("/api/system/shutdown", headers=proxied).status_code == 401
+        auth = {"Authorization": "Bearer s3cret", **proxied}
+        assert c.post("/api/system/shutdown", headers=auth).status_code == 403  # not the app
+        assert exits == []
+        r = c.post("/api/system/shutdown")
+        assert r.status_code == 200 and r.json() == {"ok": True}
+        assert exits == []  # not before the answer
+        deadline = time.monotonic() + 5
+        while not exits:
+            assert time.monotonic() < deadline, "no exit after the answer"
+            c.get("/health")  # lets the server's loop run the timer
+            time.sleep(0.02)
+    elsewhere = TestClient(app)  # not from 127.0.0.1
+    assert elsewhere.post("/api/system/shutdown").status_code == 401
+    assert len(exits) == 1
+
+
+def test_request_exit_asks_the_server_when_it_is_known(monkeypatch):
+    from mnemosyne.api import app_watch
+
+    server = SimpleNamespace(should_exit=False)
+    monkeypatch.setattr(app_watch, "_server", None)
+    app_watch.set_server(server)
+    app_watch.request_exit()
+    assert server.should_exit is True
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_request_exit_without_a_server_signals_the_way_uvicorn_listens(monkeypatch, platform):
+    """Windows: SIGINT (os.kill of our own pid with SIGTERM would be TerminateProcess)."""
+    import signal
+
+    from mnemosyne.api import app_watch
+
+    raised, killed = [], []
+    monkeypatch.setattr(app_watch, "_server", None)
+    monkeypatch.setattr(app_watch.sys, "platform", platform)
+    monkeypatch.setattr(app_watch.signal, "raise_signal", raised.append)
+    monkeypatch.setattr(app_watch.os, "kill", lambda pid, sig: killed.append((pid, sig)))
+    app_watch.request_exit()
+    if platform == "win32":
+        assert raised == [signal.SIGINT] and killed == []
+    else:
+        assert raised == [] and killed == [(app_watch.os.getpid(), signal.SIGTERM)]
+
+
+def test_windows_compares_account_names_not_uids(monkeypatch):
+    from mnemosyne.api import app_watch
+
+    monkeypatch.setattr(app_watch.sys, "platform", "win32")
+    names = {1: "PC\\alice", 2: "PC\\alice", 3: "NT AUTHORITY\\SYSTEM"}
+
+    class Proc:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def username(self):
+            return names[self.pid]
+
+        def uids(self):
+            raise AssertionError("no uids on Windows")
+
+    monkeypatch.setattr(app_watch.psutil, "Process", Proc)
+    monkeypatch.setattr(app_watch.os, "getpid", lambda: 1)
+    assert app_watch._ours(2) and not app_watch._ours(3)

@@ -2,6 +2,7 @@
 
 import re
 import stat
+import sys
 
 import pytest
 from fastapi.testclient import TestClient
@@ -15,6 +16,7 @@ def keys(tmp_path, master=None, encrypted=False) -> PersonKeys:
     return PersonKeys(tmp_path, lambda: master, lambda: encrypted)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes (Windows has no 0o600)")
 def test_create_then_load_keeps_the_key(tmp_path):
     first = keys(tmp_path)
     first.ensure()
@@ -75,6 +77,7 @@ def test_rotate_and_replace(tmp_path):
     assert k.public_hex == donor.public_hex  # a rejected key changes nothing
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes (Windows has no 0o600)")
 def test_sealed_file_and_lock(tmp_path):
     master = new_key()
     k = keys(tmp_path, master, encrypted=True)
@@ -107,6 +110,7 @@ def test_sealed_file_and_lock(tmp_path):
         live.sign(b"x")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes (Windows has no 0o600)")
 def test_seal_and_unseal_convert_the_file(tmp_path):
     master = new_key()
     k = keys(tmp_path)

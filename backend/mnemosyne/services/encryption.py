@@ -10,11 +10,11 @@ config.toml and the backend log.
 from __future__ import annotations
 
 import logging
-import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..config import save_settings
+from ..fsutil import replace_retry
 from ..models.base import ApiModel
 from ..models.session import Recording
 from ..storage.crypto import (
@@ -38,6 +38,10 @@ logger = logging.getLogger(__name__)
 class EncryptionStatus(ApiModel):
     enabled: bool  # meetings on this computer are encrypted
     locked: bool  # ...and the key is not available: enter the recovery code
+    # Whether it can be turned on here; when not, `unavailable` says why (Windows: SQLCipher,
+    # which encrypts the database, has no Windows build yet).
+    available: bool = True
+    unavailable: str = ""
 
 
 class EncryptionEnabled(ApiModel):
@@ -46,8 +50,31 @@ class EncryptionEnabled(ApiModel):
     errors: list[str]
 
 
+NO_SQLCIPHER_WINDOWS = (
+    "Encryption at rest is not available on Windows yet: the database needs SQLCipher, which "
+    "has no Windows build. Windows' own BitLocker encrypts the whole disk."
+)
+NO_SQLCIPHER = "Encryption at rest needs SQLCipher (the sqlcipher3 package), which is missing"
+
+
+def unavailable_reason() -> str:
+    """Why the database cannot be encrypted on this computer ("" when it can)."""
+    import importlib.util
+    import sys
+
+    if importlib.util.find_spec("sqlcipher3") is not None:
+        return ""
+    return NO_SQLCIPHER_WINDOWS if sys.platform == "win32" else NO_SQLCIPHER
+
+
 def status(app: AppContext) -> EncryptionStatus:
-    return EncryptionStatus(enabled=app.settings.encrypt_at_rest, locked=app.locked)
+    reason = "" if app.settings.encrypt_at_rest else unavailable_reason()
+    return EncryptionStatus(
+        enabled=app.settings.encrypt_at_rest,
+        locked=app.locked,
+        available=not reason,
+        unavailable=reason,
+    )
 
 
 def _session_files(app: AppContext, session_id: str) -> list[Path]:
@@ -193,13 +220,15 @@ def _replace_database(app: AppContext, db_key: bytes | None, current_key: bytes 
             raise
         for extra in ("-wal", "-shm"):
             Path(str(db) + extra).unlink(missing_ok=True)
-        os.replace(tmp, db)
+        replace_retry(tmp, db)
         app.repo.reopen(db, db_key)
 
 
 def enable(app: AppContext) -> EncryptionEnabled:
     if app.settings.encrypt_at_rest:
         raise ValueError("Meetings are already encrypted")
+    if reason := unavailable_reason():
+        raise RuntimeError(reason)
     master = new_key()
     if getattr(app.keystore, "fixed", False):  # the system provides the key (a server)
         master = app.keystore.get()

@@ -134,3 +134,61 @@ def test_darwin_release_stops_caffeinate(monkeypatch):
     assert keeper.holding and spawned[0].reason == "Recording a meeting"
     keeper.want("")
     assert not keeper.holding and spawned[0].stopped
+
+
+# ---- Windows: SetThreadExecutionState from a thread of its own ------------------------------
+
+
+def _recording_state():
+    import threading
+
+    calls = []
+
+    def set_state(flags):
+        calls.append((flags, threading.get_ident()))
+        return 0x80000000  # the previous state: non-zero is success
+
+    return calls, set_state
+
+
+def test_windows_holds_and_clears_the_state_from_the_same_thread():
+    import threading
+
+    calls, set_state = _recording_state()
+    hold = awake.ThreadHold("Recording a meeting", set_state=set_state)
+    assert hold.poll() is None
+    assert calls == [(awake.ES_CONTINUOUS | awake.ES_SYSTEM_REQUIRED, calls[0][1])]
+    assert calls[0][1] != threading.get_ident()  # not the caller's (the event loop's) thread
+    hold.terminate()
+    assert hold.wait(timeout=5) == 0 and hold.poll() == 0
+    assert [f for f, _ in calls] == [awake.ES_CONTINUOUS | awake.ES_SYSTEM_REQUIRED, 0x80000000]
+    assert calls[0][1] == calls[1][1]  # the flag is per thread: set and cleared by one
+
+
+def test_windows_refusal_is_an_oserror_so_nothing_is_held():
+    hold_failed = []
+
+    def refuse(flags):
+        hold_failed.append(flags)
+        return 0
+
+    try:
+        awake.ThreadHold("Recording a meeting", set_state=refuse)
+    except OSError:
+        pass
+    else:
+        raise AssertionError("a refused state must raise")
+    assert hold_failed == [awake.ES_CONTINUOUS | awake.ES_SYSTEM_REQUIRED]  # never cleared
+
+
+def test_windows_keep_awake_uses_the_thread(monkeypatch):
+    calls, set_state = _recording_state()
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert awake._available() is True
+    keeper = awake.KeepAwake(
+        spawn=lambda why: awake.ThreadHold(why, set_state=set_state), available=True
+    )
+    keeper.want("Recording a meeting")
+    assert keeper.holding
+    keeper.want("")
+    assert not keeper.holding and [f for f, _ in calls][-1] == awake.ES_CONTINUOUS

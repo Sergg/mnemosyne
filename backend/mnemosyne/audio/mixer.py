@@ -6,6 +6,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .. import procs
+
 # ffmpeg work on a long meeting (hours) is minutes, never this much: a hung ffmpeg still ends.
 LONG_TIMEOUT = 4 * 3600
 PEAK = 0.95  # mixes are normalized to this peak
@@ -30,6 +32,7 @@ def decode_audio(path: Path, sample_rate: int = 48000) -> np.ndarray:
         ],
         capture_output=True,
         timeout=LONG_TIMEOUT,
+        **procs.no_window_kwargs(),
     )
     if result.returncode != 0:
         raise RuntimeError(f"ffmpeg decode failed: {result.stderr.decode()[-500:]}")
@@ -65,6 +68,7 @@ def encode_opus(
         input=pcm_bytes,
         capture_output=True,
         timeout=LONG_TIMEOUT,
+        **procs.no_window_kwargs(),
     )
     if result.returncode != 0:
         raise RuntimeError(f"ffmpeg encode failed: {result.stderr.decode()[-500:]}")
@@ -96,6 +100,7 @@ def _ffmpeg(args: list[str]) -> subprocess.CompletedProcess:
         capture_output=True,
         text=True,
         timeout=LONG_TIMEOUT,
+        **procs.no_window_kwargs(),
     )
     if result.returncode != 0:
         raise RuntimeError(f"ffmpeg mix failed: {result.stderr[-500:]}")

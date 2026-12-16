@@ -67,6 +67,15 @@ def on_mac() -> bool:
     return sys.platform == "darwin"
 
 
+UNSUPPORTED = "Narration voices are not available on Windows yet"
+
+
+def supported() -> bool:
+    """The engines install here: Linux and the Mac (their pins have no Windows wheels checked
+    yet, docs/plans/2026-12-16-windows.md 11.4)."""
+    return sys.platform != "win32"
+
+
 def has_nvidia() -> bool:
     """An NVIDIA driver answers (the backend's first-launch install asks the same way)."""
     try:
@@ -94,6 +103,8 @@ def stamp(spec: EngineSpec, data_dir: Path) -> dict | None:
 
 def installed(spec: EngineSpec, data_dir: Path) -> bool:
     """Installed from requirements and a model revision this backend carries."""
+    if not supported():
+        return False
     s = stamp(spec, data_dir)
     if s is None or s.get("revision") != spec.revision:
         return False
@@ -191,6 +202,8 @@ async def install(
 ) -> None:
     """Install (or bring up to date) `spec` under <data_dir>/tts/<name>. A failed install leaves
     no `installed` stamp, so it is not used."""
+    if not supported():
+        raise RuntimeError(UNSUPPORTED)
     if not spec.open_license and not accepted_license:
         raise LicenseNotAccepted(
             f"{spec.title}'s weights are under the {spec.license_name}: accept it to install"

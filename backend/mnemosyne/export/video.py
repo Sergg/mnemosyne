@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 import shutil
 import subprocess
@@ -24,6 +23,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ..fsutil import replace_retry
 from ..models.session import Session, VideoSegment, keyframe_sha
 from .templates import KeyframeLine
 
@@ -71,7 +71,7 @@ def keyframe_files(
                     folder.mkdir(parents=True, exist_ok=True)
                     part = target.with_name(target.name + ".part")
                     part.write_bytes(data)
-                    os.replace(part, target)
+                    replace_retry(part, target)
                 by_sha[sha] = name
             except FileNotFoundError:
                 logger.debug("Key frame %s of %s is not on this computer", sha[:12], session.id)
@@ -187,6 +187,6 @@ def _write_copy(
                         )  # fmt: skip
             if done is None or done.returncode != 0:
                 shutil.copyfile(video, part)
-        os.replace(part, target)
+        replace_retry(part, target)
     finally:
         part.unlink(missing_ok=True)

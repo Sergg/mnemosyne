@@ -23,6 +23,8 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ..fsutil import replace_retry
+
 # How long a pairing code works unless the person making it picks another length (an hour: ten
 # minutes ran out while people were still fetching the other device). The bounds are the
 # route's: a code is one-time, so a day is the longest an unused one lies around.
@@ -102,7 +104,7 @@ class PairingService:
         data = {"devices": [asdict(d) for d in self._devices.values()]}
         tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
         os.chmod(tmp, 0o600)
-        tmp.replace(self.path)
+        replace_retry(tmp, self.path)
 
     def new_code(
         self, kind: str = PHONE, ttl_seconds: float = CODE_TTL_SECONDS

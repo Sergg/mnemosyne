@@ -18,10 +18,12 @@
 		['auto', 'Automatic (the best this computer has)'],
 		['nvenc', 'NVIDIA (NVENC)'],
 		['vaapi', 'Intel / AMD (VA-API)'],
+		['qsv', 'Intel (Quick Sync, Windows)'],
+		['amf', 'AMD (AMF, Windows)'],
 		['videotoolbox', 'Apple (VideoToolbox)'],
 		['software', 'Software (x264, uses the CPU)']
 	];
-	const ENCODER_NAME: Record<string, string> = { nvenc: 'NVIDIA', vaapi: 'VA-API', videotoolbox: 'VideoToolbox', software: 'software' };
+	const ENCODER_NAME: Record<string, string> = { nvenc: 'NVIDIA', vaapi: 'VA-API', qsv: 'Quick Sync', amf: 'AMF', videotoolbox: 'VideoToolbox', software: 'software' };
 
 	async function forget(kind?: string) {
 		try {

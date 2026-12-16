@@ -34,6 +34,8 @@ from urllib.parse import urlencode
 
 import httpx
 
+from ..fsutil import replace_retry, safe_filename
+
 if TYPE_CHECKING:
     from ..api.context import AppContext
 
@@ -87,7 +89,7 @@ def _save(app: AppContext, data: dict) -> None:
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
         json.dump(data, f)
-    os.replace(tmp, path)
+    replace_retry(tmp, path)
 
 
 def configured(app: AppContext) -> bool:
@@ -414,7 +416,9 @@ def client_name(app: AppContext, session) -> str:
 
 
 def safe_name(text: str) -> str:
-    return re.sub(r"[\\/:*?\"<>|\x00-\x1f]", "_", text).strip() or DEFAULT_CLIENT
+    """A Drive folder or file name: what Windows forbids becomes "_" (readable), the rest as
+    fsutil.safe_filename (the same name whichever computer uploads)."""
+    return safe_filename(re.sub(r"[\\/:*?\"<>|\x00-\x1f]", "_", text), fallback=DEFAULT_CLIENT)
 
 
 def plan(app: AppContext, session) -> list[dict]:

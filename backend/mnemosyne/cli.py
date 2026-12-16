@@ -184,7 +184,16 @@ def main() -> None:
         logging.getLogger("mnemosyne").error("%s", note)
     sock = bind(args.host, args.port)
     config = uvicorn.Config(create_app(settings), host=args.host, port=args.port)
-    uvicorn.Server(config).run(sockets=[sock])
+    server = uvicorn.Server(config)
+    from . import procs
+    from .api import app_watch
+
+    app_watch.set_server(server)
+    if procs.WINDOWS:
+        # The Windows shell sets our stop event when /api/system/shutdown is not answered
+        # (there is no SIGTERM there). POSIX keeps uvicorn's own signal handlers.
+        procs.on_stop(app_watch.request_exit)
+    server.run(sockets=[sock])
 
 
 def bind(host: str, port: int):

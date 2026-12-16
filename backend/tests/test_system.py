@@ -1,5 +1,7 @@
 """The machine probe used by the setup wizard."""
 
+import sys
+
 import pytest
 
 
@@ -47,6 +49,7 @@ def test_capture_by_platform(client, monkeypatch):
     assert info["capture"] is True and info["capture_problem"] is None
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="a #!/bin/sh stand-in cannot run on Windows")
 def test_summary_merge_follows_the_sidecar(client, tmp_path, monkeypatch):
     # conftest points MNEMOSYNE_LINK_BIN at nothing.
     assert client.get("/api/system").json()["summary_merge"] is False

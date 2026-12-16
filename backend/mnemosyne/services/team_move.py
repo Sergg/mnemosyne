@@ -41,6 +41,7 @@ from typing import TYPE_CHECKING
 
 import httpx
 
+from ..fsutil import replace_retry
 from .satellite import BACKOFF
 
 if TYPE_CHECKING:
@@ -131,7 +132,7 @@ class MoveStore:
             json.dump(body, f, indent=2)
             f.flush()
             os.fsync(f.fileno())
-        tmp.replace(self.path)
+        replace_retry(tmp, self.path)
 
 
 class TeamMoves:

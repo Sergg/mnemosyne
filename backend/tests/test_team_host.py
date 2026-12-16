@@ -5,6 +5,7 @@ import shutil
 import socket
 import ssl
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import httpx
@@ -92,6 +93,7 @@ def test_only_the_desktop_app_turns_sharing_on(settings, keystore):
         assert client.put("/api/team", json={"enabled": True}).status_code == 403
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes (Windows has no 0o600)")
 def test_the_certificate_names_this_machine_and_is_made_again_when_that_changes(tmp_path):
     cert, key = team_host.ensure_certificate(tmp_path, ["box", "192.168.1.20"])
     first = cert.read_bytes()

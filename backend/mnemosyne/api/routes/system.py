@@ -27,12 +27,55 @@ MAC_CAPTURE_PROBLEM = (
 )
 
 
+WINDOWS_CAPTURE_PROBLEM = (
+    "Recording on Windows needs the capture helper (mnemosyne-capture.exe), which was not found. "
+    "Install Mnemosyne again; an antivirus may have removed it."
+)
+WINDOWS_MIC_BLOCKED = (
+    "Windows does not let desktop apps use the microphone. Turn on Settings > Privacy & "
+    'security > Microphone > "Let desktop apps access your microphone", then start Mnemosyne '
+    "again."
+)
+WINDOWS_HELPER_SILENT = (
+    "The capture helper did not answer (Settings > Copy diagnostics has the details)."
+)
+
+
+def _windows_capture() -> tuple[bool, str | None]:
+    """Windows: the capture sidecar (WASAPI) records; its `doctor` tells whether it can and
+    whether the microphone privacy switches let it (`mic_authorization`)."""
+    from ...audio import sidecar
+
+    if not sidecar.sidecar():
+        return False, WINDOWS_CAPTURE_PROBLEM
+    report = sidecar.doctor()
+    if not isinstance(report, dict):
+        return False, WINDOWS_HELPER_SILENT
+    if report.get("mic_authorization") == "denied":
+        return False, WINDOWS_MIC_BLOCKED
+    if report.get("real_capture") is not True:
+        return False, WINDOWS_CAPTURE_PROBLEM
+    return True, None
+
+
+def platform_name() -> str:
+    """The OS for the UI: "Linux 6.x", "Darwin 24.x", or "Windows 11 23H2 (build 22631.4602,
+    AMD64)". The UI branches on the first word."""
+    if sys.platform == "win32":
+        from ...services.diagnostics import windows_version
+
+        return windows_version()
+    return f"{platform.system()} {platform.release()}"
+
+
 def _capture() -> tuple[bool, str | None]:
     """Whether this computer can record, and if not, why."""
+    if sys.platform == "win32":
+        return _windows_capture()
     if sys.platform == "darwin":
-        from ...audio import coreaudio
+        from ...audio import sidecar
 
-        if coreaudio.sidecar() and coreaudio.real_capture():
+        if sidecar.sidecar() and sidecar.real_capture():
             return True, None
         return False, MAC_CAPTURE_PROBLEM
     if shutil.which("pw-record") and shutil.which("pw-dump"):
@@ -47,7 +90,7 @@ class SystemInfo(ApiModel):
     gpu_driver: bool  # an NVIDIA driver: nvidia-smi on PATH, or libcuda loadable
     gpu_stack: bool  # torch and WhisperX are installed (the gpu extra)
     parakeet: bool  # onnx-asr is installed (the onnx extra)
-    capture: bool  # this computer can record (Linux: pw-record and pw-dump are available)
+    capture: bool  # this computer can record (Linux: pw-record and pw-dump; else the sidecar)
     capture_problem: str | None  # why not, in words for the person; None when it can
     ffmpeg: bool
     hf_token: bool  # needed for speaker identification (pyannote)
@@ -60,7 +103,7 @@ class SystemInfo(ApiModel):
     # What recognises voices here (registry.resolve_speaker_embedder): "pyannote" (torch, with the
     # Hugging Face token), "onnx" (the CPU, no token) or "none".
     speaker_embedder_in_use: Literal["pyannote", "onnx", "none"]
-    platform: str
+    platform: str  # "Linux <kernel>", "Darwin <release>" or "Windows <version> (build ...)"
     problems: list[str]  # what went wrong when the backend started (config, recovery, ...)
     # For the desktop shell, which installs the gpu extra in the background: not before the
     # first-run setup is answered, and not when it was declined ("off").
@@ -71,6 +114,7 @@ class SystemInfo(ApiModel):
     phonon: bool
     phonon_bytes: int
     phonon_installable: bool
+    phonon_supported: bool  # False on Windows: no Phonon card, no Phonon in the choices
     # mnemosyne-link with `notes merge` found: a re-summarize keeps hand edits
     # (services/summary_doc.py)
     summary_merge: bool
@@ -87,7 +131,7 @@ def _gpu_driver() -> bool:
     if shutil.which("nvidia-smi"):
         return True
     try:
-        ctypes.CDLL("libcuda.so.1")
+        ctypes.CDLL("nvcuda.dll" if sys.platform == "win32" else "libcuda.so.1")
         return True
     except OSError:
         return False
@@ -121,13 +165,14 @@ async def system_info(ctx: AppContext = Depends(get_ctx)):
         capture_problem=capture_problem,
         ffmpeg=bool(shutil.which("ffmpeg")),
         hf_token=bool(ctx.settings.hf_token),
-        platform=f"{platform.system()} {platform.release()}",
+        platform=platform_name(),
         problems=ctx.startup_problems,
         setup_complete=ctx.settings.setup_complete,
         gpu_support=ctx.settings.gpu_support,
         phonon=phonon_install.installed(ctx.settings.data_dir),
         phonon_bytes=await asyncio.to_thread(phonon_install.size_bytes, ctx.settings.data_dir),
-        phonon_installable=phonon_install.uv_binary() is not None,
+        phonon_installable=phonon_install.supported() and phonon_install.uv_binary() is not None,
+        phonon_supported=phonon_install.supported(),
         summary_merge=link.find_binary() is not None,
     )
 
@@ -221,6 +266,8 @@ async def clear_main_computer(ctx: AppContext = Depends(get_ctx)):
 @router.post("/system/phonon", response_model=Job, dependencies=ADMIN)
 async def install_phonon(ctx: AppContext = Depends(get_ctx)):
     """Install Phonon-2 for English transcription (an `install_phonon` job, about 1 GB)."""
+    if not phonon_install.supported():
+        raise HTTPException(status_code=409, detail=phonon_install.UNSUPPORTED)
     if any(j.kind == "install_phonon" for j in ctx.jobs.list(active_only=True)):
         raise HTTPException(status_code=409, detail="Phonon is already being installed")
 
@@ -318,6 +365,20 @@ async def attach(request: AttachRequest, ctx: AppContext = Depends(get_ctx)):
     (api/app_watch.py). A backend not started by the app (server mode) stays independent."""
     watch = ctx.app_watch
     return AttachResponse(watching=watch is not None and watch.attach(request.pid))
+
+
+SHUTDOWN_DELAY = 0.3  # seconds, so the answer reaches the shell before the server stops
+
+
+@router.post("/system/shutdown", dependencies=MAIN_ONLY)
+async def shutdown() -> dict:
+    """The desktop shell quits (Windows: it has no SIGTERM to send): the backend ends the way
+    Ctrl+C ends it, saving a recording and stopping its children (app_watch.request_exit),
+    shortly after answering. Only the desktop app on this computer (auth.py LOCAL_PATHS)."""
+    from ..app_watch import request_exit
+
+    asyncio.get_running_loop().call_later(SHUTDOWN_DELAY, request_exit)
+    return {"ok": True}
 
 
 class Diagnostics(ApiModel):

@@ -1,6 +1,7 @@
 """People on a team server: invites and tokens, and who sees and changes which meetings."""
 
 import os
+import sys
 
 import pytest
 from fastapi.testclient import TestClient
@@ -15,6 +16,7 @@ from mnemosyne.services.users import ONLY_OWNER_ADMIN, InvalidInvite, UserServic
 # ---- the user store ------------------------------------------------------------------------
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes (Windows has no 0o600)")
 def test_invite_redeem_verify_and_sign_out(tmp_path):
     clock = [1000.0]
     users = UserService(tmp_path / "users.json", clock=lambda: clock[0])

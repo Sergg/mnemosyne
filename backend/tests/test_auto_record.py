@@ -8,8 +8,10 @@ import sys
 import pytest
 
 from mnemosyne.api import context
-from mnemosyne.audio import coreaudio
+from mnemosyne.audio import sidecar
 from mnemosyne.audio.streams import capture_apps
+
+ON_WINDOWS = sys.platform == "win32"
 
 
 def _node(i, cls, name=None, binary=None):
@@ -128,7 +130,9 @@ def test_mac_bundle_ids_match_case_insensitively_and_by_whole_prefix():
 
 
 def _mac(monkeypatch, tmp_path, apps_json: str, code: int = 0):
-    """A pretend Mac whose sidecar answers `apps` with `apps_json`."""
+    """A pretend Mac whose sidecar answers `apps` with `apps_json` (a /bin/sh stand-in)."""
+    if ON_WINDOWS:  # the real OS: tests pretend to be a Mac
+        pytest.skip("the stand-in capture helper is a /bin/sh script")
     stub = tmp_path / "mnemosyne-capture"
     stub.write_text(
         f"""#!/bin/sh
@@ -152,10 +156,10 @@ def test_on_darwin_capture_apps_asks_the_sidecar(monkeypatch, tmp_path):
 def test_a_failing_sidecar_raises_so_the_poll_keeps_its_last_answer(monkeypatch, tmp_path):
     _mac(monkeypatch, tmp_path, '{"not": "a list"}')
     with pytest.raises(ValueError):
-        coreaudio.capture_processes()
+        sidecar.capture_processes()
     _mac(monkeypatch, tmp_path, "[]", code=2)
     with pytest.raises(RuntimeError, match="exit 2"):
-        coreaudio.capture_processes()
+        sidecar.capture_processes()
     monkeypatch.setenv("MNEMOSYNE_CAPTURE_BIN", str(tmp_path / "missing"))
     with pytest.raises(FileNotFoundError):
         capture_apps()
@@ -172,7 +176,7 @@ def test_the_poll_loop_reads_the_sidecar_on_darwin(monkeypatch, tmp_path, ctx):
     def no_pw_dump():
         raise AssertionError("pw-dump on a Mac")
 
-    monkeypatch.setattr(coreaudio, "capture_processes", fake_processes)
+    monkeypatch.setattr(sidecar, "capture_processes", fake_processes)
     monkeypatch.setattr(context, "_pw_dump", no_pw_dump)
     ctx.settings.auto_record = "ask"
     q = ctx.bus.subscribe()

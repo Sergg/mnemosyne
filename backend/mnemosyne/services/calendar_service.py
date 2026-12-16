@@ -28,8 +28,9 @@ DESKTOP = "desktop:"  # source prefix: the desktop's calendars (desktop_calendar
 
 
 def desktop_supported() -> bool:
-    """The desktop's calendars come from GNOME Online Accounts over D-Bus: not on the Mac."""
-    return sys.platform != "darwin"
+    """The desktop's calendars come from GNOME Online Accounts over D-Bus: Linux only (not on
+    the Mac or Windows)."""
+    return sys.platform not in ("darwin", "win32")
 
 
 def calendar_source(settings) -> str:

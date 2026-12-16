@@ -35,6 +35,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ..fsutil import replace_retry, same_name, unique_name
 from ..models.session import ActionItem, NotesItem, SummaryData
 from . import history
 from .tasks import same_item
@@ -149,14 +150,79 @@ def read_ticks(note_path: Path) -> list[Tick]:
     return parse_ticks(text) if is_ours(text) else []
 
 
+def unique_stems(meetings: list[tuple[str, str, datetime]]) -> dict[str, str]:
+    """{id: note file name without .md} for meetings (id, name, created_at) of one day. Names
+    that differ only in case ("Sync" and "sync") would be one file on Windows and the Mac, so
+    every spelling after the first (by its oldest meeting) gets " (2)", " (3)"... Meetings
+    with exactly the same name keep sharing one note, as they always did."""
+    from ..export.obsidian import stem_of
+
+    plain = {mid: stem_of(name, created) for mid, name, created in meetings}
+    groups: dict[str, list[str]] = {}  # folded stem -> its spellings, by their oldest meeting
+    for mid, _, _ in sorted(meetings, key=lambda m: (_naive(m[2]), m[0])):
+        spellings = groups.setdefault(plain[mid].casefold(), [])
+        if plain[mid] not in spellings:
+            spellings.append(plain[mid])
+    named: dict[str, str] = {}
+    for spellings in groups.values():
+        taken: set[str] = set()
+        for stem in spellings:
+            named[stem] = unique_name(stem, taken)
+            taken.add(named[stem])
+    return {mid: named[plain[mid]] for mid in plain}
+
+
+def _naive(when: datetime) -> datetime:
+    return when.replace(tzinfo=None)
+
+
+def note_file_stem(ctx: AppContext, session) -> str:
+    """The meeting's note file name without .md (its [[link]] target): `note_stem`, with a
+    suffix when another meeting of the same day has the same name in another case
+    (`unique_stems`). A note already written under the plain name keeps it."""
+    from ..export.obsidian import note_stem
+
+    stem = note_stem(session)
+    try:
+        same_day = ctx.repo.names_on_day(stem[:10])
+    except Exception:
+        logger.debug("Could not list the meetings of %s", stem[:10], exc_info=True)
+        return stem
+    if session.id not in {m[0] for m in same_day}:
+        same_day.append((session.id, session.name, session.created_at))
+    if not any(m[0] != session.id and _rivals(m, stem) for m in same_day):
+        return stem  # the usual case
+    return _kept(ctx, session.id, stem, unique_stems(same_day)[session.id])
+
+
+def _rivals(meeting: tuple[str, str, datetime], stem: str) -> bool:
+    from ..export.obsidian import stem_of
+
+    other = stem_of(meeting[1], meeting[2])
+    return other != stem and same_name(other, stem)
+
+
+def _kept(ctx: AppContext, session_id: str, plain: str, unique: str) -> str:
+    """`unique`, unless the meeting's note was written under `plain` before (its record says
+    so): an existing note never moves."""
+    if unique == plain:
+        return unique
+    try:
+        record = ctx.repo.get_vault_note(session_id)
+    except Exception:
+        record = None
+    if record is not None and Path(record["path"]).name == f"{plain}.md":
+        return plain
+    return unique
+
+
 def note_path(ctx: AppContext, session: Session, vault_path: str) -> Path:
     """Where export_session writes the meeting's note."""
-    from ..export.obsidian import note_stem
     from .meeting_types import obsidian_folder
     from .projects import follow_note
 
     vault = Path(vault_path).expanduser()
-    path = vault / obsidian_folder(ctx.settings, session) / f"{note_stem(session)}.md"
+    path = vault / obsidian_folder(ctx.settings, session) / f"{note_file_stem(ctx, session)}.md"
     try:
         follow_note(ctx, session, path, vault)  # its project changed: the note moves along
     except Exception:
@@ -435,7 +501,7 @@ def _atomic_write(path: Path, data: bytes) -> None:
     """The user's note: written whole or not at all."""
     tmp = path.with_name(f".{path.name}.mnemosyne")
     tmp.write_bytes(data)
-    tmp.replace(path)
+    replace_retry(tmp, path)
 
 
 def _sha(data: bytes) -> str:
@@ -849,10 +915,21 @@ def _sync_vault(ctx: AppContext) -> int:
         t.obsidian_folder for t in available_types(st) if t.obsidian_folder
     }
     changed = 0
-    for summary in ctx.repo.list_summaries():
+    summaries = ctx.repo.list_summaries()
+    days: dict[str, list[tuple[str, str, datetime]]] = {}
+    for summary in summaries:
+        days.setdefault(note_stem(summary)[:10], []).append(
+            (summary.id, summary.name, summary.created_at)
+        )
+    stems: dict[str, str] = {}
+    for meetings in days.values():
+        stems.update(unique_stems(meetings))
+    for summary in summaries:
         if not summary.has_summary or summary.origin or summary.shared_from:
             continue  # the computer that recorded a meeting reads its note (the owner's hub)
         stem = note_stem(summary)  # name and date are all it needs
+        if stems.get(summary.id, stem) != stem:  # a name another meeting has in another case
+            stem = _kept(ctx, summary.id, stem, stems[summary.id])
         for folder in folders:
             path = root / folder / f"{stem}.md"
             try:

@@ -1502,7 +1502,7 @@ async def echo_cancel_set(request: EchoCancelRequest, ctx: AppContext = Depends(
 
 
 class VirtualMicState(ApiModel):
-    supported: bool  # a virtual source can run here (never on a Mac)
+    supported: bool  # a virtual source can run here (never on a Mac or Windows)
     on: bool  # it runs now
     source_description: str | None  # the name to pick in other apps
 
@@ -1532,6 +1532,8 @@ async def virtual_mic_set(request: VirtualMicRequest, ctx: AppContext = Depends(
     the echo canceller as POST /echo-cancel with only `enabled`."""
     if sys.platform == "darwin":
         raise HTTPException(status_code=400, detail="There is no virtual microphone on a Mac")
+    if sys.platform == "win32":
+        raise HTTPException(status_code=400, detail="There is no virtual microphone on Windows")
     return _virtual_mic_state(await echo_cancel_set(EchoCancelRequest(enabled=request.on), ctx))
 
 

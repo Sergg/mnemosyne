@@ -30,6 +30,8 @@ from typing import Protocol
 
 import psutil
 
+from ..fsutil import replace_retry
+
 MAGIC = b"MNEMENC1"
 CHUNK = 64 * 1024
 NONCE = 12
@@ -109,9 +111,12 @@ class SystemKeyStore:
         try:
             keyring.set_password(KEYRING_SERVICE, self.account, base64.b64encode(key).decode())
         except Exception as e:
-            raise RuntimeError(
-                "No system keyring to keep the key in (is GNOME Keyring or KWallet running?)"
-            ) from e
+            where = (
+                "Windows Credential Manager refused it"
+                if sys.platform == "win32"
+                else "is GNOME Keyring or KWallet running?"
+            )
+            raise RuntimeError(f"No system keyring to keep the key in ({where})") from e
 
     def delete(self) -> None:
         import keyring
@@ -352,7 +357,7 @@ def encrypt_file(src: Path, file_key: bytes, remove: bool = True) -> Path:
             fout.write(nonce + aes.encrypt(nonce, fin.read(CHUNK), _aad(header, i, i == count - 1)))
         fout.flush()
         os.fsync(fout.fileno())
-    tmp.replace(dst)
+    replace_retry(tmp, dst)
     if remove:
         src.unlink()
     return dst
@@ -402,7 +407,7 @@ def decrypt_file(src: Path, file_key: bytes, remove: bool = True) -> Path:
     dst = src.with_name(src.name[: -len(SUFFIX)])
     tmp = dst.with_name(dst.name + ".part")
     EncryptedFile(src, file_key).write_plain(tmp)
-    tmp.replace(dst)
+    replace_retry(tmp, dst)
     if remove:
         src.unlink()
     return dst
@@ -413,6 +418,8 @@ def _scratch_root() -> Path:
     base = os.environ.get("XDG_RUNTIME_DIR")
     if base and Path(base).is_dir():
         return Path(base) / "mnemosyne"
+    if sys.platform == "win32":  # %TEMP% is already the user's own (AppData\Local\Temp)
+        return Path(tempfile.gettempdir()) / "mnemosyne"
     return Path(tempfile.gettempdir()) / f"mnemosyne-{os.getuid()}"
 
 

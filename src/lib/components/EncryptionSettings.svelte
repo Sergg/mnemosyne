@@ -20,7 +20,7 @@
 		busy = true;
 		try {
 			result = await enableEncryption();
-			status = { enabled: true, locked: false };
+			status = { enabled: true, locked: false, available: true, unavailable: '' };
 			confirming = null;
 		} catch (e) {
 			toastState.error(e instanceof Error ? e.message : 'Could not turn encryption on');
@@ -58,15 +58,18 @@
 		</p>
 		<div class="flex flex-wrap items-center gap-3">
 			<span class="text-sm {status.enabled ? 'text-green-400' : 'text-gray-400'}">
-				{status.enabled ? 'On: meetings are encrypted' : 'Off'}
+				{status.enabled ? 'On: meetings are encrypted' : status.available ? 'Off' : 'Not available here'}
 			</span>
-			{#if confirming === null}
+			{#if confirming === null && (status.enabled || status.available)}
 				<button
 					onclick={() => (confirming = status?.enabled ? 'disable' : 'enable')}
 					class="px-3 py-1.5 text-sm rounded bg-gray-800 hover:bg-gray-700 border border-gray-700 text-gray-300"
 				>{status.enabled ? 'Turn off…' : 'Encrypt meetings…'}</button>
 			{/if}
 		</div>
+		{#if !status.enabled && !status.available && status.unavailable}
+			<p class="mt-2 text-xs text-gray-500" data-testid="encryption-unavailable">{status.unavailable}</p>
+		{/if}
 
 		{#if confirming === 'enable'}
 			<div class="mt-3 rounded border border-gray-700 bg-gray-900 p-3 space-y-2 text-sm text-gray-300">

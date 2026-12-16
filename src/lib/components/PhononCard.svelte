@@ -89,7 +89,7 @@
 	}
 </script>
 
-{#if system}
+{#if system && system.phonon_supported !== false}
 	<section aria-label="Phonon-2" class="col-span-2 rounded border border-gray-800 bg-gray-900 p-3 text-sm space-y-2">
 		<h4 class="font-semibold text-gray-200">Phonon-2 {system.phonon ? '· installed' : ''}</h4>
 		<p class="text-xs text-gray-400">

@@ -28,6 +28,8 @@ _RESERVED = (
 )
 # Characters; leaves room for a date prefix, a suffix and the vault path under MAX_PATH.
 MAX_NAME = 150
+# Bytes of UTF-8: ext4 allows 255 a name, and the date prefix and suffixes need room.
+MAX_BYTES = 200
 
 
 class FileBusyError(PermissionError):
@@ -81,10 +83,12 @@ def safe_filename(name: str, fallback: str = "untitled", max_len: int = MAX_NAME
     Drops the characters Windows forbids (as export/obsidian.py always did, so names that were
     valid stay the same), trims trailing dots and spaces, caps the length and keeps clear of
     reserved device names ("CON" becomes "CON_")."""
-    name = _FORBIDDEN.sub("", name)
-    name = re.sub(r"\s+", " ", name).strip(". ")
-    if len(name) > max_len:
-        name = name[:max_len].rstrip(". ")
+    name = _FORBIDDEN.sub("", name).strip(". ")  # spaces inside stay: valid names never change
+    if len(name) > max_len or len(name.encode("utf-8")) > MAX_BYTES:
+        name = name[:max_len]
+        while len(name.encode("utf-8")) > MAX_BYTES:  # Linux counts bytes (Cyrillic: 2 each)
+            name = name[:-1]
+        name = name.rstrip(". ")
     if not name:
         return fallback
     if name.split(".", 1)[0].upper() in _RESERVED:

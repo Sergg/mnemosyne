@@ -2,6 +2,7 @@
 per-device tokens, removal."""
 
 import stat
+import sys
 
 import pytest
 
@@ -133,6 +134,7 @@ def test_the_route_takes_a_length_in_minutes(server):
         assert r.status_code == 422
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes (Windows has no 0o600)")
 def test_devices_persist_as_hashes(tmp_path):
     path = tmp_path / "paired_devices.json"
     svc = PairingService(path)

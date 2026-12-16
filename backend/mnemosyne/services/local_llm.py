@@ -2,7 +2,7 @@
 
 On first use the backend downloads llama.cpp's `llama-server` (its Vulkan build when the machine
 has Vulkan, which also carries the CPU code; else the CPU build; on an Apple-silicon Mac its Metal
-build) and a GGUF model into
+build; on Windows x64 the win-vulkan or win-cpu zip) and a GGUF model into
 `<data_dir>/models/llm`, both pinned and checked by SHA-256 (services/downloads.py). The server
 runs on 127.0.0.1 on a free port only while summaries need it: it starts on the first request and
 stops after `unload_models_after_minutes` without one. llama.cpp fits the model into whatever GPU
@@ -29,6 +29,7 @@ from pathlib import Path
 
 import httpx
 
+from ..procs import no_window_kwargs
 from .downloads import Download, ProgressFn, fetch
 
 logger = logging.getLogger(__name__)
@@ -55,6 +56,21 @@ SERVERS = {
         sha256="f0d3eeed71dd9c76d83226d4571c4593dfe596daa3e614ec94980e32fae4ad8a",
         size=11_827_755,
         name=f"llama-{LLAMA_BUILD}-metal.tar.gz",
+    ),
+    # Windows x64: zips holding llama-server.exe and its DLLs (ggml-vulkan.dll carries the CPU
+    # code too); the digests are the `digest` fields of the GitHub release assets. No CUDA build:
+    # it needs a second 390 MB cudart zip, and Vulkan runs on NVIDIA cards as well.
+    "win-vulkan": Download(
+        url=f"{_RELEASE}/llama-{LLAMA_BUILD}-bin-win-vulkan-x64.zip",
+        sha256="afe4d94a7c828b7e96bbfc4ba6c27a99752e98cf7754c9f8250aadfd144798bc",
+        size=33_208_024,
+        name=f"llama-{LLAMA_BUILD}-win-vulkan.zip",
+    ),
+    "win-cpu": Download(
+        url=f"{_RELEASE}/llama-{LLAMA_BUILD}-bin-win-cpu-x64.zip",
+        sha256="bc984e5e0f0337f89c2364cbc24274c31a4ba83f9e8ceb497abb85b8d5046a95",
+        size=19_275_049,
+        name=f"llama-{LLAMA_BUILD}-win-cpu.zip",
     ),
 }
 
@@ -111,13 +127,11 @@ def ram_gb() -> int:
         except (OSError, ValueError, AttributeError):
             return 0
     try:
-        with open("/proc/meminfo") as f:
-            for line in f:
-                if line.startswith("MemTotal:"):
-                    return int(line.split()[1]) // (1024 * 1024)
-    except OSError:
-        pass
-    return 0
+        import psutil
+
+        return psutil.virtual_memory().total // 1024**3
+    except Exception:
+        return 0
 
 
 def recommended() -> str:
@@ -128,7 +142,7 @@ def recommended() -> str:
 
 def has_vulkan() -> bool:
     try:
-        ctypes.CDLL("libvulkan.so.1")
+        ctypes.CDLL("vulkan-1.dll" if sys.platform == "win32" else "libvulkan.so.1")
         return True
     except OSError:
         return False
@@ -142,6 +156,10 @@ def server_choice() -> str:
                 "The built-in model needs an Apple-silicon Mac; use Ollama, vLLM or a cloud model"
             )
         return "metal"
+    if sys.platform == "win32":
+        if platform.machine().lower() not in ("amd64", "x86_64"):
+            raise RuntimeError("The built-in model needs an x64 PC; use Ollama or a cloud model")
+        return "win-vulkan" if has_vulkan() else "win-cpu"
     return "vulkan" if has_vulkan() else "cpu"
 
 
@@ -151,6 +169,21 @@ def server_choice_or_none() -> str | None:
         return server_choice()
     except RuntimeError:
         return None
+
+
+def _unzip_flat(archive: Path, target: Path) -> None:
+    """The Windows builds: every file of the zip into `target`, folders flattened (only the
+    base name is used, so no member can write outside it)."""
+    import zipfile
+
+    with zipfile.ZipFile(archive) as z:
+        for info in z.infolist():
+            name = Path(info.filename.replace("\\", "/")).name
+            if info.is_dir() or not name:
+                continue
+            with z.open(info) as src, (target / name).open("wb") as f:
+                while chunk := src.read(1 << 20):
+                    f.write(chunk)
 
 
 def _free_port() -> int:
@@ -176,7 +209,8 @@ class LocalLLM:
         return self.folder / "server" / LLAMA_BUILD
 
     def server_binary(self) -> Path:
-        return self.server_dir() / "llama-server"
+        name = "llama-server.exe" if sys.platform == "win32" else "llama-server"
+        return self.server_dir() / name
 
     def downloaded(self) -> list[str]:
         return [m.id for m in MODELS.values() if (self.folder / m.file.name).is_file()]
@@ -214,6 +248,9 @@ class LocalLLM:
     def _unpack(self, archive: Path) -> None:
         target = self.server_dir()
         target.mkdir(parents=True, exist_ok=True)
+        if archive.name.endswith(".zip"):
+            _unzip_flat(archive, target)
+            return
         with tarfile.open(archive) as tar:
             for member in tar.getmembers():
                 # The release keeps everything in one folder (llama-<build>/...): flatten it.
@@ -254,6 +291,7 @@ class LocalLLM:
                 capture_output=True,
                 text=True,
                 timeout=20,
+                **no_window_kwargs(),
             ).stdout
         except (OSError, subprocess.TimeoutExpired):
             return None
@@ -303,7 +341,12 @@ class LocalLLM:
         log = (self.folder / "server.log").open("ab")
         logger.info("Starting the built-in model %s on port %d", model_id, self._port)
         self._proc = subprocess.Popen(
-            args, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=os.environ
+            args,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            env=os.environ,
+            **no_window_kwargs(),
         )
         self._model = model_id
 

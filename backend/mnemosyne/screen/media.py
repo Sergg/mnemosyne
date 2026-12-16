@@ -13,10 +13,13 @@ import subprocess
 import sys
 from dataclasses import dataclass
 
+from .. import procs
+
 # Screen text needs more than film: "balanced" at CQ 28 left 1080p text soft (~250 MB an hour).
 QUALITY_CRF = {"small": 28, "balanced": 23, "sharp": 19}
 QUALITY_CQ = {"small": 30, "balanced": 24, "sharp": 20}  # nvenc
 QUALITY_BPP = {"small": 0.02, "balanced": 0.04, "sharp": 0.08}  # VideoToolbox bits per pixel
+MAX_SCREENS = 8  # Windows: displays probed by index (ddagrab output_idx)
 FRAGMENT_US = 2_000_000  # a fragment every 2 s: a crash loses at most that
 
 
@@ -193,6 +196,109 @@ def mac_source(indexes: list[int], width: int, height: int, fps: int, cursor: bo
     return [*cmd, "-r", str(fps), "-f", "rawvideo", "pipe:1"]
 
 
+# ---- Windows: Desktop Duplication through ffmpeg's ddagrab ------------------------------
+
+
+@dataclass
+class Screen:
+    """One display Windows can duplicate: ddagrab's `output_idx` and its size."""
+
+    index: int
+    w: int
+    h: int
+
+    @property
+    def name(self) -> str:
+        return f"Display {self.index + 1} ({self.w}x{self.h})"
+
+
+def ddagrab_input(index: int, fps: int, cursor: bool) -> list[str]:
+    """ffmpeg input arguments for one display (D3D11 frames on the GPU)."""
+    return [
+        "-f",
+        "lavfi",
+        "-i",
+        f"ddagrab=output_idx={index}:framerate={fps}:draw_mouse={1 if cursor else 0}",
+    ]
+
+
+def windows_screens(timeout: float = 10) -> list[Screen]:
+    """The displays ddagrab can capture, by trying output_idx 0, 1, ... until one fails. One
+    frame each, to nothing; the size comes from ffmpeg's stream line ("d3d11, 2560x1440")."""
+    screens: list[Screen] = []
+    for index in range(MAX_SCREENS):
+        try:
+            out = subprocess.run(
+                [
+                    "ffmpeg",
+                    "-hide_banner",
+                    *ddagrab_input(index, 1, False),
+                    "-frames:v",
+                    "1",
+                    "-f",
+                    "null",
+                    "-",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+                **procs.no_window_kwargs(),
+            )
+        except Exception:
+            break
+        size = parse_stream_size(out.stderr) if out.returncode == 0 else None
+        if size is None:
+            break
+        screens.append(Screen(index, *size))
+    return screens
+
+
+def parse_stream_size(stderr: str) -> tuple[int, int] | None:
+    """The first video stream's size in ffmpeg's log ("Video: d3d11, ... 1920x1080")."""
+    for line in stderr.splitlines():
+        if "Video:" in line and (m := re.search(r"\b(\d{2,5})x(\d{2,5})\b", line)):
+            return int(m.group(1)), int(m.group(2))
+    return None
+
+
+def windows_frame(screens: list[Screen], max_width: int) -> tuple[int, int]:
+    """The output size: one display scaled to at most `max_width`, or several side by side at
+    1080 high (as on a Mac), then scaled to fit."""
+    if len(screens) == 1:
+        cw, ch = screens[0].w, screens[0].h
+    else:
+        cw = sum(int(s.w * 1080 / s.h) for s in screens)
+        ch = 1080
+    scale = min(1.0, max_width / cw) if cw else 1.0
+    return even(cw * scale), even(ch * scale)
+
+
+def windows_source(
+    indexes: list[int], width: int, height: int, fps: int, cursor: bool
+) -> list[str]:
+    """ffmpeg's ddagrab: one display, or several side by side (hstack), downloaded from the
+    GPU (`hwdownload,format=bgra`) and scaled into raw I420 frames on stdout. The recorder
+    ends it with "q" on its stdin."""
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error"]
+    for i in indexes:
+        cmd += ddagrab_input(i, fps, cursor)
+    fit = (
+        f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+        f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,format=yuv420p"
+    )
+    if len(indexes) == 1:
+        cmd += ["-vf", f"hwdownload,format=bgra,{fit}"]
+    else:
+        each = "".join(
+            f"[{n}:v]hwdownload,format=bgra,scale=-2:1080[s{n}];" for n in range(len(indexes))
+        )
+        joined = "".join(f"[s{n}]" for n in range(len(indexes)))
+        cmd += ["-filter_complex", f"{each}{joined}hstack=inputs={len(indexes)},{fit}"]
+    return [*cmd, "-r", str(fps), "-f", "rawvideo", "pipe:1"]
+
+
 def probe_size(args: list[str]) -> tuple[int, int] | None:
     """Width and height of what ffprobe reads with these input arguments."""
     try:
@@ -212,6 +318,7 @@ def probe_size(args: list[str]) -> tuple[int, int] | None:
             capture_output=True,
             text=True,
             timeout=15,
+            **procs.no_window_kwargs(),
         )
         w, h = out.stdout.strip().splitlines()[0].split(",")[:2]
         return int(w), int(h)
@@ -228,7 +335,11 @@ def ffmpeg_encoders() -> frozenset[str]:
         return frozenset()
     try:
         out = subprocess.run(
-            ["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True, timeout=10
+            ["ffmpeg", "-hide_banner", "-encoders"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            **procs.no_window_kwargs(),
         ).stdout
     except Exception:
         return frozenset()
@@ -236,6 +347,8 @@ def ffmpeg_encoders() -> frozenset[str]:
 
 
 def vaapi_device() -> str | None:
+    if sys.platform != "linux":
+        return None
     for name in ("renderD128", "renderD129"):
         path = f"/dev/dri/{name}"
         if os.path.exists(path) and os.access(path, os.R_OK | os.W_OK):
@@ -243,27 +356,51 @@ def vaapi_device() -> str | None:
     return None
 
 
-def encoder_order(choice: str) -> list[str]:
-    """The encoders to try, best first: the choice, then software as the fallback."""
-    have = ffmpeg_encoders()
+ENCODER_NAMES = {
+    "videotoolbox": "h264_videotoolbox",
+    "nvenc": "h264_nvenc",
+    "qsv": "h264_qsv",
+    "amf": "h264_amf",
+    "vaapi": "h264_vaapi",
+    "software": "libx264",
+}
+
+
+def _nvidia_present() -> bool:
+    """An NVIDIA driver is there to ask (Linux: its /proc entry). Windows has no such file:
+    there the trial encode alone decides."""
+    if sys.platform == "linux":
+        return os.path.exists("/proc/driver/nvidia")
+    return sys.platform == "win32"
+
+
+def encoder_candidates(choice: str) -> list[str]:
+    """The encoders worth trying for `choice` on this OS, best first, software last (before
+    checking that ffmpeg has them or that they start)."""
     order: list[str] = []
     if choice in ("auto", "videotoolbox") and sys.platform == "darwin":
         order.append("videotoolbox")
-    if choice in ("auto", "nvenc") and (choice == "nvenc" or os.path.exists("/proc/driver/nvidia")):
+    if choice in ("auto", "nvenc") and (choice == "nvenc" or _nvidia_present()):
         order.append("nvenc")
+    if sys.platform == "win32":  # Intel Quick Sync, AMD AMF (Windows builds of ffmpeg have both)
+        order += [e for e in ("qsv", "amf") if choice in ("auto", e)]
     if choice in ("auto", "vaapi") and vaapi_device():
         order.append("vaapi")
     order.append("software")
+    return list(dict.fromkeys(order))
+
+
+def encoder_order(choice: str) -> list[str]:
+    """The encoders to try, best first: the choice, then software as the fallback."""
+    have = ffmpeg_encoders()
     # A hardware encoder ffmpeg lists may still not start (no driver for the GPU, a VAAPI
-    # device without H.264): try each once with a few black frames.
-    order = [e for e in order if e in ("software", "videotoolbox") or hardware_works(e)]
-    names = {
-        "videotoolbox": "h264_videotoolbox",
-        "nvenc": "h264_nvenc",
-        "vaapi": "h264_vaapi",
-        "software": "libx264",
-    }
-    return [e for e in dict.fromkeys(order) if names[e] in have]
+    # device without H.264, an Intel encoder on an AMD machine): try each once with a few
+    # black frames.
+    return [
+        e
+        for e in encoder_candidates(choice)
+        if ENCODER_NAMES[e] in have and (e in ("software", "videotoolbox") or hardware_works(e))
+    ]
 
 
 @functools.cache
@@ -273,7 +410,13 @@ def hardware_works(encoder: str) -> bool:
     cmd = encoder_command(encoder, w, h, 10, "balanced", "-")
     cmd[cmd.index("-") :] = ["-f", "null", "-"]
     try:
-        done = subprocess.run(cmd, input=bytes(w * h * 3 // 2 * 3), capture_output=True, timeout=15)
+        done = subprocess.run(
+            cmd,
+            input=bytes(w * h * 3 // 2 * 3),
+            capture_output=True,
+            timeout=15,
+            **procs.no_window_kwargs(),
+        )
     except Exception:
         return False
     return done.returncode == 0
@@ -314,6 +457,39 @@ def encoder_command(
             str(QUALITY_CQ.get(quality, 28)),
             "-b:v",
             "0",
+            "-profile:v",
+            "high",
+            "-pix_fmt",
+            "yuv420p",
+        ]
+    elif encoder == "qsv":
+        cmd += [
+            "-vf",
+            "format=nv12",
+            "-c:v",
+            "h264_qsv",
+            "-preset",
+            "medium",
+            "-global_quality",
+            str(QUALITY_CQ.get(quality, 28)),
+            "-look_ahead",
+            "0",
+            "-profile:v",
+            "high",
+        ]
+    elif encoder == "amf":
+        q = str(QUALITY_CQ.get(quality, 28))
+        cmd += [
+            "-c:v",
+            "h264_amf",
+            "-usage",
+            "transcoding",
+            "-rc",
+            "cqp",
+            "-qp_i",
+            q,
+            "-qp_p",
+            q,
             "-profile:v",
             "high",
             "-pix_fmt",

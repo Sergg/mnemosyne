@@ -3,6 +3,7 @@
 import json
 import os
 import stat
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -158,6 +159,7 @@ async def test_open_tunnel_falls_back_to_cloudflare(bin_dir, tmp_path, monkeypat
         await t.stop()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="a #!/bin/sh stand-in cannot run on Windows")
 def test_ensure_cloudflared_reuses_verified_file(tmp_path, monkeypatch):
     item = tunnel.CLOUDFLARED["arm64"]
     monkeypatch.setattr(tunnel, "cloudflared_download", lambda: item)
@@ -193,11 +195,13 @@ def test_cloudflared_download_by_platform(monkeypatch):
     assert pick("Linux", "x86_64") is tunnel.CLOUDFLARED["amd64"]
     assert pick("Darwin", "arm64") is tunnel.CLOUDFLARED_MAC
     assert pick("Darwin", "x86_64") is None
-    assert pick("Windows", "AMD64") is None
+    assert pick("Windows", "AMD64") is tunnel.CLOUDFLARED_WINDOWS
+    assert pick("Windows", "ARM64") is None
     assert tunnel.CLOUDFLARED_MAC.url.endswith("cloudflared-darwin-arm64.tgz")
     assert tunnel.CLOUDFLARED_VERSION in tunnel.CLOUDFLARED_MAC.url
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="a #!/bin/sh stand-in cannot run on Windows")
 def test_ensure_cloudflared_unpacks_the_mac_archive(tmp_path, monkeypatch):
     import io
     import tarfile

@@ -16,6 +16,7 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
+from ..fsutil import replace_retry
 from ..models.session import ActionItem, Session
 
 logger = logging.getLogger(__name__)
@@ -149,6 +150,6 @@ def write_daily_entry(
     tmp.write_text(
         upsert_entry(text, link, entry(session, link, me, redact, is_mine)), encoding="utf-8"
     )
-    tmp.replace(path)
+    replace_retry(tmp, path)
     logger.info("Daily note %s: %s", path, session.name)
     return path

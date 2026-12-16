@@ -64,6 +64,7 @@ from pydantic import BaseModel, ConfigDict
 
 from .. import access
 from ..config import hosts_team
+from ..fsutil import replace_retry
 from . import pub_live_format as plf
 from .room_connection import (
     CLOSE_BAD_TOKEN,
@@ -820,7 +821,7 @@ def _write_readers(app: AppContext, pub_id: str, ops: dict, sent: dict) -> None:
     try:
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps({"ops": ops, "sent": sent}), encoding="utf-8")
-        tmp.replace(path)
+        replace_retry(tmp, path)
     except OSError:
         logger.warning("Live publication %s: could not keep its readers' ops", pub_id)
 
@@ -965,7 +966,7 @@ def _write_room(app: AppContext, pub_id: str, room: str, seq: int) -> None:
     try:
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps({"room": room, "seq": seq}), encoding="utf-8")
-        tmp.replace(path)
+        replace_retry(tmp, path)
     except OSError:
         logger.warning("Live publication %s: could not keep its room's seq", pub_id)
 

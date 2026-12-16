@@ -5,6 +5,7 @@ import asyncio
 import io
 import json
 import shutil
+import sys
 import tarfile
 from pathlib import Path
 
@@ -86,6 +87,7 @@ def test_an_intel_mac_has_no_built_in_model(monkeypatch, tmp_path):
         local_llm.LocalLLM(tmp_path / "llm").install("qwen3-4b")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="a #!/bin/sh stand-in cannot run on Windows")
 def test_install_unpacks_the_server_flat_and_fetches_the_model(tmp_path, no_network, monkeypatch):
     monkeypatch.setattr(local_llm.sys, "platform", "linux")  # the Linux builds (a Mac: Metal)
     llm = local_llm.LocalLLM(tmp_path / "llm")

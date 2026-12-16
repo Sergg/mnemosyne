@@ -21,6 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ..fsutil import replace_retry
 from ..models.session import Keyframe, Recording, Session, SessionStatus, VideoSegment
 from ..models.transcript import TranscriptSegment
 from ..transcription.speaker_embedders import thresholds
@@ -204,7 +205,7 @@ def _video_and_frames(
                 ):
                     k += 1
                 dest = folder / f"video-{n}-{k}{suffix}"
-                path.rename(dest)
+                replace_retry(path, dest)
                 update["path"] = str(dest)
             video.append(v.model_copy(update=update))
     frames: list[Keyframe] = []
@@ -221,7 +222,7 @@ def _move(path: Path, folder: Path, prefix: str) -> Path:
     if not path.exists() or path.parent == folder:
         return path
     target = folder / f"{prefix}_{path.name}"
-    path.rename(target)
+    replace_retry(path, target)
     return target
 
 
@@ -332,7 +333,7 @@ def _combine(app: AppContext, target: Session, other: Session, update) -> dict:
     old_audio = [Path(s.audio_file) for s in (target, other) if s.audio_file]
     if joined != final:
         if joined.parent == folder and joined.name.startswith(".combine-"):
-            joined.replace(final)
+            replace_retry(joined, final)
         else:  # a single piece: impossible with two meetings, but keep its file intact
             shutil.copyfile(joined, final)
     recordings: list[Recording] = []
@@ -365,7 +366,7 @@ def _combine(app: AppContext, target: Session, other: Session, update) -> dict:
                     dest = folder / f"from-{other.id}" / f.relative_to(other_folder)
                 if f.resolve() not in {a.resolve() for a in old_audio}:
                     dest.parent.mkdir(parents=True, exist_ok=True)
-                    f.rename(dest)
+                    replace_retry(f, dest)
 
     referenced = {r.path for r in recordings} | {str(final)}
     replaced: dict[str, dict] = {}  # the target's own recording that the join replaces

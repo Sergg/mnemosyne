@@ -26,6 +26,7 @@ from pathlib import Path
 
 from ..access import ADMIN, ROLES
 from ..config import hosts_team
+from ..fsutil import replace_retry
 
 INVITE_TTL = 7 * 24 * 3600
 SEEN_WRITE_INTERVAL = 300.0
@@ -125,7 +126,7 @@ class UserService:
         }
         tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
         os.chmod(tmp, 0o600)
-        tmp.replace(self.path)
+        replace_retry(tmp, self.path)
         self._mtime = self.path.stat().st_mtime
 
     # ---- people ----------------------------------------------------------

@@ -3,12 +3,17 @@
 Linux: PipeWire lists every recording stream as a `Stream/Input/Audio` node with the app's name
 and binary. Our own recordings are named "Mnemosyne" (see capture.build_record_command).
 
-macOS: the capture sidecar's `apps` (audio/coreaudio.py `capture_processes`) lists Core Audio's
+macOS: the capture sidecar's `apps` (audio/sidecar.py `capture_processes`) lists Core Audio's
 process objects with input running, as `{pid, bundle_id, name}`; `node_id` is then the pid.
 Apps are named by bundle id (`MAC_BUNDLES`). Browsers capture from helper processes
 (`com.google.Chrome.helper`), named after their app by bundle-id prefix. WebKit's helpers
 (`com.apple.WebKit.GPU`, ...) are shared by Safari and every app that embeds a web view, so they
-are a "Browser call", not "Safari". Our own recorders are the sidecar (`mnemosyne-capture`)."""
+are a "Browser call", not "Safari". Our own recorders are the sidecar (`mnemosyne-capture`).
+
+Windows: the same sidecar `apps` (WASAPI audio sessions capturing), with the executable's file
+name (`Zoom.exe`) where a Mac puts the bundle id; apps are named by it (`WINDOWS_EXES`). Edge's
+WebView2 runs calls for apps that embed it, so it is a "Browser call". Windows' own services
+(`WINDOWS_SYSTEM`: dictation, voice access, ...) open the microphone without a meeting."""
 
 from __future__ import annotations
 
@@ -74,9 +79,54 @@ MAC_BUNDLES = {
     "com.vivaldi.vivaldi": "Vivaldi",
     "com.operasoftware.opera": "Opera",
 }
+# Windows, by executable file name (casefolded).
+WINDOWS_EXES = {
+    "zoom.exe": "Zoom",
+    "cpthost.exe": "Zoom",  # Zoom's screen-share / audio host
+    "ms-teams.exe": "Teams",  # new Teams
+    "teams.exe": "Teams",  # classic Teams
+    "slack.exe": "Slack",
+    "discord.exe": "Discord",
+    "signal.exe": "Signal",
+    "telegram.exe": "Telegram",
+    "whatsapp.exe": "WhatsApp",
+    "whatsapp.root.exe": "WhatsApp",
+    "skype.exe": "Skype",
+    "webex.exe": "Webex",
+    "ciscocollabhost.exe": "Webex",
+    "atmgr.exe": "Webex",
+    "element.exe": "Element",
+    "chrome.exe": "Chrome",
+    "msedge.exe": "Edge",
+    "firefox.exe": "Firefox",
+    "brave.exe": "Brave",
+    "vivaldi.exe": "Vivaldi",
+    "opera.exe": "Opera",
+    "arc.exe": "Arc",
+    "msedgewebview2.exe": "Browser call",
+}
+WINDOWS_SYSTEM = {
+    "svchost.exe",
+    "audiodg.exe",
+    "explorer.exe",
+    "searchhost.exe",
+    "searchapp.exe",
+    "voiceaccess.exe",
+    "textinputhost.exe",
+    "speechruntime.exe",
+    "cortana.exe",
+    "systemsettings.exe",
+}
+
 WEBKIT_PREFIX = "com.apple.webkit."  # Safari's and every web view's helper processes
 
-OURS = {"mnemosyne", "mnemosyne-capture", "com.corpetty.mnemosyne"}
+OURS = {
+    "mnemosyne",
+    "mnemosyne-capture",
+    "com.corpetty.mnemosyne",
+    "mnemosyne.exe",
+    "mnemosyne-capture.exe",
+}
 
 
 class CaptureApp(ApiModel):
@@ -108,6 +158,19 @@ def _mac_label(bundle_id: str, name: str) -> str | None:
     return _label(name, name) if name else bundle_id
 
 
+def _windows_label(exe: str, name: str) -> str | None:
+    """The app's name for a Windows executable, or None for one of Windows' own services."""
+    key = exe.casefold()
+    if key in WINDOWS_EXES:
+        return WINDOWS_EXES[key]
+    if key in WINDOWS_SYSTEM:
+        return None
+    if name and name.casefold() != key:
+        return _label(name, name)
+    stem = exe[: -len(".exe")] if key.endswith(".exe") else exe
+    return KNOWN.get(stem.casefold(), stem)
+
+
 def _from_processes(processes: list, ignored: set[str]) -> list[CaptureApp]:
     apps: dict[str, CaptureApp] = {}
     for proc in processes:
@@ -124,7 +187,10 @@ def _from_processes(processes: list, ignored: set[str]) -> list[CaptureApp]:
         bid = bundle_id.casefold()
         if {bid, name.casefold()} & ignored or any(bid.startswith(o + ".") for o in OURS):
             continue
-        label = _mac_label(bundle_id, name)
+        if bid.endswith(".exe"):  # Windows: the executable's name in the bundle id's place
+            label = _windows_label(bundle_id, name)
+        else:
+            label = _mac_label(bundle_id, name)
         if label is None or label.casefold() in ignored:
             continue
         apps.setdefault(label, CaptureApp(app=label, binary=name or bundle_id, node_id=pid))
@@ -139,11 +205,11 @@ def capture_apps(
 ) -> list[CaptureApp]:
     """Other apps with an open recording stream, one entry per app.
 
-    `processes` is the capture sidecar's `apps` output (macOS); `dump` is pw-dump's (Linux).
-    Given neither, they are read here: from the sidecar on darwin, else from pw-dump."""
+    `processes` is the capture sidecar's `apps` output (macOS, Windows); `dump` is pw-dump's
+    (Linux). Given neither, they are read here: from the sidecar outside Linux, else pw-dump."""
     ignored = {i.casefold() for i in ignore} | OURS
-    if processes is None and dump is None and sys.platform == "darwin":
-        from .coreaudio import capture_processes
+    if processes is None and dump is None and sys.platform != "linux":
+        from .sidecar import capture_processes
 
         processes = capture_processes()
     if processes is not None:

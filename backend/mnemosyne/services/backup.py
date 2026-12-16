@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..config import SECRET_FIELDS, Settings, save_settings
+from ..fsutil import replace_retry
 from ..models.base import ApiModel
 
 if TYPE_CHECKING:
@@ -192,7 +193,7 @@ def create_backup(app: AppContext, progress: Callable[[float], None] | None = No
                         progress(done / total)
         partial.chmod(0o600)
         final = dest / name
-        partial.rename(final)
+        replace_retry(partial, final)
     finally:
         snapshot.unlink(missing_ok=True)
         partial.unlink(missing_ok=True)

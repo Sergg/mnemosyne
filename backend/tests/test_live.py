@@ -272,6 +272,18 @@ def test_cpu_pressure_on_the_mac_uses_load_average(tmp_path, monkeypatch):
     assert live.cpu_pressure(psi) == 3.0  # PSI still wins when there is any
 
 
+def test_cpu_pressure_on_windows_uses_cpu_percent(tmp_path, monkeypatch):
+    import psutil
+
+    from mnemosyne.transcription import live
+
+    monkeypatch.setattr("sys.platform", "win32")
+    monkeypatch.setattr(psutil, "cpu_percent", lambda interval=None: 90.0)
+    assert live.cpu_pressure(tmp_path / "missing") == 40.0  # fully busy: where tasks wait
+    monkeypatch.setattr(psutil, "cpu_percent", lambda interval=None: 45.0)
+    assert live.cpu_pressure(tmp_path / "missing") == 20.0
+
+
 def test_cpu_pressure_on_linux_without_psi_is_unknown(tmp_path, monkeypatch):
     from mnemosyne.transcription import live
 

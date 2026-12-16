@@ -83,6 +83,11 @@
 	};
 </script>
 
+{#if engine && engine.supported === false}
+	<p class="rounded border border-gray-800 bg-gray-900 px-3 py-2 text-sm text-gray-400">
+		Narration voices are not available on Windows yet.
+	</p>
+{:else}
 <div class="space-y-4">
 	<section aria-label="Narration engine" class="rounded border border-gray-800 bg-gray-900 p-3 text-sm space-y-3">
 		<h4 class="font-semibold text-gray-200">Narration engine {inUse ? `· using ${inUse.title}` : ''}</h4>
@@ -184,3 +189,4 @@
 		</div>
 	</section>
 </div>
+{/if}

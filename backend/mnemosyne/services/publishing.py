@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import HTTPException
 
 from .. import access
+from ..fsutil import replace_retry
 from ..models.publication import (
     BlockedReader,
     NotesImage,
@@ -639,7 +640,7 @@ def pub_dir(app: AppContext, pub_id: str) -> Path:
 def _write_json(path: Path, value: dict) -> None:
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(value, sort_keys=True), encoding="utf-8")
-    tmp.replace(path)
+    replace_retry(tmp, path)
 
 
 def read_meta(app: AppContext, pub_id: str) -> dict | None:

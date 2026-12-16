@@ -11,6 +11,7 @@ import asyncio
 import re
 from pathlib import Path
 
+from ..fsutil import safe_filename
 from ..models.session import Session
 from ..storage.crypto import encrypt_file, plaintext_async
 from ..summarization.prompts import mmss
@@ -31,7 +32,7 @@ def quote_text(session: Session, first: int, last: int) -> str:
 
 def clip_filename(session: Session, start: float) -> str:
     """A readable name for saving: the meeting's name and where the quote starts."""
-    name = re.sub(r"[^\w\- ]+", "", session.name).strip() or "Quote"
+    name = safe_filename(re.sub(r"[^\w\- ]+", "", session.name), fallback="Quote", max_len=100)
     return f"{name} {int(start // 60)}m{int(start % 60):02d}s.ogg"
 
 

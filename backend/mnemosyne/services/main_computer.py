@@ -19,6 +19,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from ..fsutil import replace_retry
+
 logger = logging.getLogger(__name__)
 
 
@@ -77,7 +79,7 @@ class MainComputerStore:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(asdict(main), f, indent=2)
         os.chmod(tmp, 0o600)
-        tmp.replace(self.path)
+        replace_retry(tmp, self.path)
         self._main = main
         return main
 

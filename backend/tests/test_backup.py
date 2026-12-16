@@ -112,7 +112,12 @@ def test_an_encrypted_backup_opens_elsewhere_with_the_recovery_code(
         assert client.post("/api/backup/restore", json={"name": info["name"]}).status_code == 200
     empty = MemoryKeyStore()
     with TestClient(create_app(new, keystore=empty)) as client:
-        assert client.get("/api/encryption").json() == {"enabled": True, "locked": True}
+        assert client.get("/api/encryption").json() == {
+            "enabled": True,
+            "locked": True,
+            "available": True,
+            "unavailable": "",
+        }
         client.post("/api/encryption/unlock", json={"recovery_code": code})
         session = client.get(f"/api/sessions/{sid}").json()
         assert session["name"] == "Budget review"

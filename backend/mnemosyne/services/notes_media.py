@@ -35,6 +35,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ..fsutil import replace_retry
+
 if TYPE_CHECKING:
     from ..api.context import AppContext
 
@@ -243,7 +245,7 @@ def store(app: AppContext, session_id: str, sha: str, data: bytes, *, by: str = 
                 f.write(data)
                 f.flush()
                 os.fsync(f.fileno())
-            part.replace(dest)
+            replace_retry(part, dest)
             if app.settings.encrypt_at_rest and app.file_key is not None:
                 encrypt_file(dest, app.file_key)
         if not app.repo.put_media_row(session_id, sha, ext, width, height, len(data), by):

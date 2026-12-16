@@ -15,14 +15,15 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 import platform
 import re
-import shutil
 import subprocess
 import tarfile
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
+from ..procs import no_window_kwargs
 from . import downloads, team_host
 from .downloads import Download, DownloadError
 
@@ -56,6 +57,13 @@ CLOUDFLARED_MAC = Download(
     size=19_809_074,
     name=f"cloudflared-{CLOUDFLARED_VERSION}-darwin-arm64.tgz",
 )
+# Windows x64: the bare .exe, same release.
+CLOUDFLARED_WINDOWS = Download(
+    url=f"{_BASE}/cloudflared-windows-amd64.exe",
+    sha256="86aee4017b26625cee8484c113558f48effa4cd47f7aa05fcf425604e5d2b23c",
+    size=55_365_048,
+    name=f"cloudflared-{CLOUDFLARED_VERSION}-windows-amd64.exe",
+)
 _ARCH = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}
 
 URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
@@ -73,11 +81,14 @@ class Tunnel(Protocol):
 
 
 def cloudflared_download() -> Download | None:
-    """The pinned cloudflared for this machine (None: Linux x86_64 and arm64, Mac arm64 only)."""
+    """The pinned cloudflared for this machine (None: Linux x86_64 and arm64, Mac arm64 and
+    Windows x64 only)."""
     arch = _ARCH.get(platform.machine().lower(), "")
     system = platform.system()
     if system == "Darwin":
         return CLOUDFLARED_MAC if arch == "arm64" else None
+    if system == "Windows":
+        return CLOUDFLARED_WINDOWS if arch == "amd64" else None
     if system != "Linux":
         return None
     return CLOUDFLARED.get(arch)
@@ -102,7 +113,8 @@ def ensure_cloudflared(app: Any, progress: downloads.ProgressFn | None = None) -
             except (DownloadError, KeyError, OSError, tarfile.TarError) as e:
                 raise TunnelError(f"Could not unpack cloudflared: {e}") from e
         path = binary
-    path.chmod(0o755)
+    if os.name != "nt":
+        path.chmod(0o755)
     return path
 
 
@@ -129,10 +141,11 @@ class QuickTunnel:
                 # an empty config, so a ~/.cloudflared/config.yml cannot turn this into a named
                 # tunnel (quick tunnels refuse to start beside one)
                 "--config",
-                "/dev/null",
+                os.devnull,  # NUL on Windows
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.PIPE,
+                **no_window_kwargs(),
             )
         except OSError as e:
             raise TunnelError(f"Could not start cloudflared: {e}") from e
@@ -190,7 +203,10 @@ class QuickTunnel:
 
 
 def _tailscale(args: list[str], timeout: float = 30) -> subprocess.CompletedProcess:
-    return subprocess.run(["tailscale", *args], capture_output=True, text=True, timeout=timeout)
+    binary = team_host.tailscale_binary() or "tailscale"
+    return subprocess.run(
+        [binary, *args], capture_output=True, text=True, timeout=timeout, **no_window_kwargs()
+    )
 
 
 class Funnel:
@@ -204,7 +220,7 @@ class Funnel:
 
     @staticmethod
     def possible() -> bool:
-        if not shutil.which("tailscale"):
+        if not team_host.tailscale_binary():
             return False
         try:
             out = _tailscale(["status", "--json"], timeout=5)

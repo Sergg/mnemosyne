@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from ..fsutil import replace_retry
 from ..models.session import Recording, Session
 from ..models.transcript import TranscriptSegment
 from ..storage.crypto import plaintext
@@ -138,7 +139,7 @@ async def add_part(
     # Into a new file, then renamed: never read and write the meeting's audio at once.
     joining = part_mix.with_name(f".joining-{part}.ogg")
     await asyncio.to_thread(join, existing, part_mix, joining, app.file_key)
-    joining.replace(combined)
+    replace_retry(joining, combined)
     app.sessions.set_audio(session_id, str(combined), session.recordings + recordings)
     referenced = {r.path for r in session.recordings} | {str(combined)}
     for old in (existing, part_mix):

@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import re
 import shutil
 import subprocess
@@ -19,6 +18,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
+
+from ..fsutil import replace_retry
 
 if TYPE_CHECKING:
     from ..api.context import AppContext
@@ -206,7 +207,7 @@ def make_video(src: Path, dest: Path, trim: float = 0.0) -> dict:
     if done.returncode != 0 or not out.get("duration"):
         tmp.unlink(missing_ok=True)
         raise AttachError(f"The video could not be saved: {done.stderr[-300:]}")
-    os.replace(tmp, dest)
+    replace_retry(tmp, dest)
     trimmed = 0.0
     if seek:
         trimmed = max(0.0, info.get("duration", 0.0) - out["duration"]) if copy else trim

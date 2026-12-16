@@ -36,6 +36,7 @@
 	import PublicationsList from './PublicationsList.svelte';
 	import { publishingState } from '$lib/stores/publishing.svelte.js';
 	import { syncState } from '$lib/stores/sync.svelte.js';
+	import { desktopCalendarHere, onWindows } from '$lib/app/platform.js';
 	import type { DesktopCalendar, IndexStatus, ProviderModels, SettingsResponse, SettingsUpdate, SpeakerProfile, SystemInfo } from '$lib/types/index.js';
 
 	// a team server or a computer that hosts a team: settings belong to its admins (members and reviewers only read them).
@@ -66,10 +67,10 @@
 	let settings = $state<SettingsResponse | null>(null);
 	// What the engines set to Automatic resolve to on this machine (for the hint beside them).
 	let system = $state<SystemInfo | null>(null);
-	// The desktop's calendars come from GNOME Online Accounts: not on the Mac.
+	// The desktop's calendars come from GNOME Online Accounts: not on the Mac or Windows.
 	const calendarSources = $derived(
 		[['off', 'No calendar'], ['desktop', "This computer's calendars"], ['ics', 'Private ICS address']].filter(
-			([value]) => !(value === 'desktop' && system?.platform.startsWith('Darwin'))
+			([value]) => !(value === 'desktop' && !desktopCalendarHere(system))
 		)
 	);
 	let providers = $state<ProviderModels[]>([]);
@@ -466,7 +467,7 @@
 		voices = await listSpeakers();
 	}
 
-	const TABS = [
+	const ALL_TABS = [
 		{ id: 'general', label: 'General' },
 		{ id: 'recording', label: 'Recording' },
 		{ id: 'transcription', label: 'Transcription' },
@@ -475,6 +476,8 @@
 		{ id: 'voices', label: 'Voices' },
 		{ id: 'devices', label: 'Devices and people' }
 	] as const;
+	// Narration voices are not offered on Windows yet (services/tts_install.py `supported`).
+	const TABS = $derived(ALL_TABS.filter((t) => t.id !== 'voices' || !onWindows(system)));
 	const tab = $derived(uiState.settingsTab);
 
 	const inputClass =
@@ -622,7 +625,9 @@
 						<select bind:value={form.live_transcriber} disabled={locked('live_transcriber')} class={inputClass}>
 							<option value="auto">Automatic (Phonon-2 for English when installed, else Parakeet)</option>
 							<option value="parakeet">Parakeet (ONNX, CPU)</option>
-							<option value="phonon">Phonon-2 (English only, CPU, needs phonon installed)</option>
+							{#if !onWindows(system) || form.live_transcriber === 'phonon'}
+								<option value="phonon">Phonon-2 (English only, CPU, needs phonon installed)</option>
+							{/if}
 							<option value="remote">Remote server</option>
 							<option value="whisperx">WhisperX (GPU, competes with final jobs)</option>
 						</select>
@@ -642,7 +647,9 @@
 						<span class={labelClass}>Live speaker labels</span>
 						<select bind:value={form.live_diarizer} disabled={locked('live_diarizer') || !form.live_diarization} class={inputClass}>
 							<option value="auto">Automatic: Nemotron streaming on NVIDIA, else voice clustering</option>
-							<option value="streaming">Nemotron streaming (NVIDIA GPU, needs NeMo)</option>
+							{#if !onWindows(system) || form.live_diarizer === 'streaming'}
+								<option value="streaming">Nemotron streaming (NVIDIA GPU, needs NeMo)</option>
+							{/if}
 							<option value="clustering">Voice clustering</option>
 						</select>
 					</label>
@@ -654,7 +661,9 @@
 						<span class={labelClass}>Correct voice-clustering labels every 30 s with the full diarizer</span>
 						<select bind:value={form.live_rediarize} disabled={locked('live_rediarize') || !form.live_diarization || form.live_diarizer === 'streaming'} class={inputClass}>
 							<option value="auto">When the diarizer is Nemotron (recommended)</option>
-							<option value="nemotron">Always with Nemotron (needs NeMo)</option>
+							{#if !onWindows(system) || form.live_rediarize === 'nemotron'}
+								<option value="nemotron">Always with Nemotron (needs NeMo)</option>
+							{/if}
 							<option value="off">Off</option>
 						</select>
 					</label>
@@ -863,7 +872,9 @@
 							<option value="auto">Automatic (Phonon-2 for English when installed, else WhisperX on a GPU, else Parakeet)</option>
 							<option value="whisperx">WhisperX (GPU, torch)</option>
 							<option value="parakeet">Parakeet TDT (ONNX, CPU/GPU)</option>
-							<option value="phonon">Phonon-2 (English only, CPU, needs phonon installed)</option>
+							{#if !onWindows(system) || form.transcriber === 'phonon'}
+								<option value="phonon">Phonon-2 (English only, CPU, needs phonon installed)</option>
+							{/if}
 							<option value="remote">Remote OpenAI-compatible server</option>
 						</select>
 						{#if form.transcriber === 'auto' && system}
@@ -874,7 +885,9 @@
 						<span class={labelClass}>Diarizer</span>
 						<select bind:value={form.diarizer} disabled={locked('diarizer')} class={inputClass}>
 							<option value="auto">Automatic (Nemotron on an NVIDIA GPU, else pyannote with a token, else ONNX on the CPU)</option>
-							<option value="nemotron">Nemotron (NVIDIA GPU, NeMo)</option>
+							{#if !onWindows(system) || form.diarizer === 'nemotron'}
+								<option value="nemotron">Nemotron (NVIDIA GPU, NeMo)</option>
+							{/if}
 							<option value="pyannote">pyannote (GPU, torch)</option>
 							<option value="onnx">On the CPU (ONNX)</option>
 							<option value="none">None (single speaker)</option>
@@ -1486,7 +1499,8 @@
 				<section>
 					<h3 class="text-lg font-semibold text-gray-200 mb-1">Updates</h3>
 					<p class="text-xs text-gray-500 mb-3">
-						Checked once at start. Updates are signed and downloaded from the GitHub release; deb and rpm installs ask for your password.
+						Checked once at start. Updates are signed and downloaded from the GitHub release;
+						{onWindows(system) ? 'the installer runs without asking for an administrator.' : 'deb and rpm installs ask for your password.'}
 					</p>
 					<div class="flex items-center gap-3 text-sm">
 						<button

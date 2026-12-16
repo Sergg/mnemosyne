@@ -11,6 +11,7 @@ import threading
 import time
 from pathlib import Path
 
+from .. import procs
 from . import EXIT_LOST, EXIT_OK
 from .media import encoder_command, encoder_order, frame_size, snap_command
 
@@ -113,7 +114,11 @@ class Recorder:
     def _start_encoder(self, name: str) -> subprocess.Popen:
         cmd = encoder_command(name, self.width, self.height, self.fps, self.quality, str(self.out))
         return subprocess.Popen(
-            cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=self.events.log
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=self.events.log,
+            **procs.no_window_kwargs(),
         )
 
     def _open_encoder(self) -> bool:
@@ -174,6 +179,7 @@ class Recorder:
                 input=frame,
                 capture_output=True,
                 timeout=30,
+                **procs.no_window_kwargs(),
             )
             if done.returncode != 0:
                 raise RuntimeError(done.stderr.decode(errors="replace")[-200:])
@@ -198,16 +204,20 @@ class Recorder:
     # -- the loop ------------------------------------------------------------------------
 
     def run(self) -> int:
-        signal.signal(signal.SIGTERM, lambda *_: self.stop.set())
-        signal.signal(signal.SIGINT, lambda *_: self.stop.set())
+        """Record until stopped. The stop request (SIGTERM; the stop event on Windows) reaches
+        `self.stop` through the handler cmd_record installed with procs.on_stop."""
+        if threading.current_thread() is threading.main_thread():
+            signal.signal(signal.SIGINT, lambda *_: self.stop.set())
         try:
             self.source = subprocess.Popen(
                 self.source_cmd,
                 stdout=subprocess.PIPE,
                 stderr=self.events.log,
-                stdin=subprocess.DEVNULL,
+                # Windows: ffmpeg is the source and ends cleanly on "q" (_end_source).
+                stdin=subprocess.PIPE if procs.WINDOWS else subprocess.DEVNULL,
                 pass_fds=self.pass_fds,
                 bufsize=0,
+                **procs.no_window_kwargs(),
             )
         except OSError as e:
             self.events.emit("error", why="source", message=str(e))
@@ -293,7 +303,16 @@ class Recorder:
         if self.source is None or self.source.poll() is not None:
             return
         try:
-            self.source.send_signal(signal.SIGINT)
+            if procs.WINDOWS:
+                # No SIGINT for a child without our console: ffmpeg quits on "q".
+                if self.source.stdin is not None:
+                    try:
+                        self.source.stdin.write(b"q")
+                        self.source.stdin.close()
+                    except OSError:
+                        pass
+            else:
+                self.source.send_signal(signal.SIGINT)
             self.source.wait(timeout=3)
         except subprocess.TimeoutExpired:
             self.source.kill()

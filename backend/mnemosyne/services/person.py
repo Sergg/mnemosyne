@@ -23,6 +23,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from ..fsutil import replace_retry
 from ..storage.crypto import NONCE, derive
 
 logger = logging.getLogger(__name__)
@@ -81,7 +82,7 @@ class PersonKeys:
                 f.write(data)
                 f.flush()
                 os.fsync(f.fileno())
-            tmp.replace(path)
+            replace_retry(tmp, path)
         except BaseException:
             tmp.unlink(missing_ok=True)
             raise

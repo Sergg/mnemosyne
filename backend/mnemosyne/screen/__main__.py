@@ -6,12 +6,12 @@ import argparse
 import json
 import os
 import shutil
-import signal
 import subprocess
 import sys
 import threading
 from pathlib import Path
 
+from .. import procs
 from . import EXIT_CANCELLED, EXIT_LOST, EXIT_OK, EXIT_UNSUPPORTED
 from .media import (
     encoder_order,
@@ -23,6 +23,9 @@ from .media import (
     mac_screens,
     mac_source,
     probe_size,
+    windows_frame,
+    windows_screens,
+    windows_source,
     x11_source,
 )
 from .record import Events, Recorder, close_fd
@@ -60,9 +63,13 @@ def doctor() -> dict:
     }
     if not out["ffmpeg"]:
         out["missing"].append("ffmpeg")
-    if sys.platform == "darwin":
+    if sys.platform in ("darwin", "win32"):
+        # No single window: a Mac's avfoundation has none; Windows would need
+        # Windows.Graphics.Capture (gdigrab misses hardware-accelerated windows).
         out["kinds"] = ["monitor", "all_monitors"] if out["ffmpeg"] else []
-        out["playback_h264"] = True
+        out["playback_h264"] = True  # WebKit on a Mac, WebView2 on Windows
+        if sys.platform == "win32":
+            out["window_unavailable"] = "Recording one window is not available on Windows"
         return out
     from .portal import MONITOR, WINDOW, info
 
@@ -112,6 +119,16 @@ def _portal_streams(args, portal) -> tuple[list, str]:
 
 
 def cmd_pick(args) -> int:
+    if sys.platform == "win32":
+        found = windows_screens() if args.kind != "window" else []
+        _print(
+            {
+                "kind": args.kind,
+                "streams": [{"display_id": s.index, "name": s.name} for s in found],
+                "restore_token": "",
+            }
+        )
+        return EXIT_OK if found else EXIT_UNSUPPORTED
     if sys.platform == "darwin":
         screens = mac_screens()
         _print(
@@ -151,11 +168,41 @@ def _label(kind: str, streams: list) -> str:
     return name or "Screen"
 
 
+def _record_windows(args, events: Events, max_width: int, fps: int):
+    """(source command, width, height, started extra) for Windows, or an exit code."""
+    if args.kind == "window":
+        events.emit(
+            "error", why="unsupported", message="Recording one window is not available on Windows"
+        )
+        return EXIT_UNSUPPORTED
+    screens = windows_screens()
+    wanted = {int(d) for d in args.display if str(d).isdigit()}
+    chosen = [s for s in screens if not wanted or s.index in wanted] or (screens if wanted else [])
+    if args.kind == "monitor":
+        chosen = chosen[:1]
+    if not chosen:
+        events.emit(
+            "error",
+            why="unsupported",
+            message="No display to record (Desktop Duplication is not available here)",
+        )
+        return EXIT_UNSUPPORTED
+    w, h = windows_frame(chosen, max_width)
+    source = windows_source([s.index for s in chosen], w, h, fps, args.cursor)
+    extra = {
+        "label": chosen[0].name if len(chosen) == 1 else f"{len(chosen)} monitors",
+        "displays": [s.index for s in chosen],
+        "restore_token": "",
+    }
+    return source, w, h, extra
+
+
 def cmd_record(args) -> int:
     events = Events(args.log)
-    # Stopped while the portal dialog is still open: a cancel, not a crash (Recorder.run()
-    # installs its own handler once frames flow).
-    signal.signal(signal.SIGTERM, lambda *_: os._exit(EXIT_CANCELLED))
+    # Stopped while the portal dialog is still open: a cancel, not a crash. Once frames flow
+    # the same stop request ends the recording cleanly instead (`on_stop` below).
+    on_stop: list = [lambda: os._exit(EXIT_CANCELLED)]
+    procs.on_stop(lambda: on_stop[0]())
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     fps = max(1, min(60, args.fps))
@@ -170,6 +217,11 @@ def cmd_record(args) -> int:
         w, h = even(min(max_width, 640)), even(min(max_width, 640) * 9 / 16)
         source = fake_source(w, h, fps)
         extra = {"label": "Test picture", "restore_token": ""}
+    elif sys.platform == "win32":
+        chosen = _record_windows(args, events, max_width, fps)
+        if isinstance(chosen, int):
+            return chosen
+        source, w, h, extra = chosen
     elif sys.platform == "darwin":
         if args.kind == "window":
             events.emit(
@@ -259,6 +311,7 @@ def cmd_record(args) -> int:
         pass_fds=(fd,) if fd is not None else (),
         extra_started=extra,
     )
+    on_stop[0] = recorder.stop.set
     watcher = None
     if portal is not None:
 
@@ -298,7 +351,9 @@ def main(argv: list[str] | None = None) -> int:
     rec.add_argument("--fps", type=int, default=10)
     rec.add_argument("--max-width", type=int, default=0)
     rec.add_argument(
-        "--encoder", default="auto", choices=["auto", "nvenc", "vaapi", "software", "videotoolbox"]
+        "--encoder",
+        default="auto",
+        choices=["auto", "nvenc", "qsv", "amf", "vaapi", "software", "videotoolbox"],
     )
     rec.add_argument("--quality", default="balanced", choices=["small", "balanced", "sharp"])
     rec.add_argument("--log", default=None)

@@ -15,6 +15,7 @@ from pydantic import Field, model_validator
 
 from ... import access
 from ...export.obsidian import ObsidianExporter
+from ...fsutil import replace_retry
 from ...jobs import Job
 from ...models.base import ApiModel
 from ...models.session import ActionItem
@@ -174,7 +175,7 @@ def _images(
     if not root.is_dir():  # no vault: the export itself fails with its own message
         return lambda sha, ext: None
     folder = root / exporter.subfolder / "attachments"
-    stem = _ATTACHMENT_CHARS.sub("_", note_stem(session))
+    stem = _ATTACHMENT_CHARS.sub("_", exporter.stem or note_stem(session))
     names: dict[str, str] = {}  # sha -> file name, for every image the notes use
     for value in notes_media.values_in(session.notes):
         sha, ext = notes_media.parse_value(value)[:2]
@@ -190,7 +191,7 @@ def _images(
                 folder.mkdir(parents=True, exist_ok=True)
                 part = target.with_name(target.name + ".part")
                 part.write_bytes(data)
-                os.replace(part, target)
+                replace_retry(part, target)
             available[sha] = name
         except FileNotFoundError:
             logger.debug("Image %s of %s is not on this computer", sha, session.id)
@@ -222,7 +223,7 @@ def _video_and_keyframes(ctx: AppContext, session, exporter: ObsidianExporter) -
     if not root.is_dir():
         return
     folder = root / exporter.subfolder / "attachments"
-    stem = note_stem(session)
+    stem = exporter.stem or note_stem(session)
     st = ctx.settings
     if st.obsidian_export_keyframes and session.keyframes:
         try:
@@ -306,8 +307,11 @@ def export_session(ctx: AppContext, session, vault_path: str, decisions: bool = 
 
 
 def _export_session(ctx: AppContext, session, vault_path: str, decisions: bool):
+    from ...services.vault_sync import note_file_stem
+
     session = before_export(ctx, session, vault_path)
     exporter = build_exporter(ctx, vault_path, session)
+    exporter.stem = note_file_stem(ctx, session)
     exporter.image_file = _images(ctx, session, exporter)
     _video_and_keyframes(ctx, session, exporter)
     path = exporter.export(
@@ -337,13 +341,12 @@ def _export_session(ctx: AppContext, session, vault_path: str, decisions: bool):
             logger.warning("Person notes failed for session %s", session.id, exc_info=True)
     if st.obsidian_daily_notes:
         from ...export.daily_note import write_daily_entry
-        from ...export.obsidian import note_stem
 
         try:
             write_daily_entry(
                 Path(vault_path).expanduser(),
                 session,
-                note_stem(session),
+                exporter.stem or Path(path).stem,
                 st.local_speaker_name,
                 st.obsidian_daily_folder,
                 redact=st.redact_exports,

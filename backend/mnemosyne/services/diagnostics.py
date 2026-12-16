@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..logs import log_path, tail
+from ..procs import no_window_kwargs
 
 if TYPE_CHECKING:
     from ..api.context import AppContext
@@ -69,14 +70,49 @@ def _run(cmd: list[str], timeout: float = 2.0) -> str:
     if not shutil.which(cmd[0]):
         return "not found"
     try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        out = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=timeout, **no_window_kwargs()
+        )
     except (OSError, subprocess.TimeoutExpired) as e:
         return f"failed ({e.__class__.__name__})"
     lines = (out.stdout or out.stderr).strip().splitlines()
     return lines[0] if lines else f"exit {out.returncode}"
 
 
+def windows_version() -> str:
+    """ "Windows 11 23H2 (build 22631.4602)"-like: the edition from the build number (Python's
+    platform.release() said "10" on Windows 11 before 3.12), the release from the registry."""
+    _release, version, _csd, _ptype = platform.win32_ver()
+    parts = version.split(".")
+    build = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
+    name = "Windows 11" if build >= 22000 else "Windows 10" if build else "Windows"
+    display, ubr = "", None
+    try:
+        import winreg
+
+        key = winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+        )
+        with key:
+            for field in ("DisplayVersion", "ReleaseId"):
+                try:
+                    display = str(winreg.QueryValueEx(key, field)[0])
+                    break
+                except OSError:
+                    continue
+            try:
+                ubr = int(winreg.QueryValueEx(key, "UBR")[0])
+            except OSError:
+                ubr = None
+    except (ImportError, OSError):
+        pass
+    full = f"{build}.{ubr}" if build and ubr is not None else str(build or version or "?")
+    return f"{name}{' ' + display if display else ''} (build {full}, {platform.machine()})"
+
+
 def _os_name() -> str:
+    if sys.platform == "win32":
+        return windows_version()
     if sys.platform == "darwin":
         version = platform.mac_ver()[0]
         return f"macOS {version} ({platform.machine()})" if version else platform.platform()
@@ -94,7 +130,9 @@ def _ffmpeg() -> str:
     if not path:
         return "ffmpeg: not found"
     try:
-        out = subprocess.run([path, "-version"], capture_output=True, text=True, timeout=2)
+        out = subprocess.run(
+            [path, "-version"], capture_output=True, text=True, timeout=2, **no_window_kwargs()
+        )
         first = (out.stdout or out.stderr).strip().splitlines()
         version = first[0] if first else f"exit {out.returncode}"
     except (OSError, subprocess.SubprocessError) as e:
@@ -103,13 +141,14 @@ def _ffmpeg() -> str:
 
 
 def _capture_helper() -> list[str]:
-    """The Mac's recorder (mnemosyne-capture): where it is and what its doctor says."""
-    from ..audio import coreaudio
+    """The recorder on the Mac and Windows (mnemosyne-capture): where it is and what its doctor
+    says."""
+    from ..audio import sidecar
 
-    path = coreaudio.sidecar()
+    path = sidecar.sidecar()
     if path is None:
         return ["capture helper: not found"]
-    report = coreaudio.doctor()
+    report = sidecar.doctor()
     return [
         f"capture helper: {path}",
         "capture doctor: "
@@ -118,19 +157,28 @@ def _capture_helper() -> list[str]:
 
 
 def _capture_log(data_dir: Path, lines: int = 20) -> list[str]:
-    """The tail of the capture sidecar's own log (a Mac only; Linux records with pw-record)."""
-    if sys.platform != "darwin":
+    """The tail of the capture sidecar's own log (the Mac and Windows; Linux records with
+    pw-record)."""
+    if sys.platform not in ("darwin", "win32"):
         return []
-    from ..audio import coreaudio
+    from ..audio import sidecar
 
     return [
         "",
         f"### Capture log (last {lines} lines)",
-        *(tail(coreaudio.log_path(data_dir), lines) or ["(no capture log yet)"]),
+        *(tail(sidecar.log_path(data_dir), lines) or ["(no capture log yet)"]),
     ]
 
 
-def _install_kind() -> str:
+def install_kind() -> str:
+    """How this backend was installed. The desktop shell may say so itself in
+    MNEMOSYNE_INSTALL_KIND (the Windows one sets "nsis")."""
+    told = os.environ.get("MNEMOSYNE_INSTALL_KIND", "").strip()
+    if told:
+        return {"nsis": "Windows installer (nsis)"}.get(told, told)
+    backend = Path(__file__).resolve().parents[2]
+    if sys.platform == "win32":
+        return "source checkout" if (backend.parent / ".git").exists() else "Windows app"
     if sys.platform == "darwin":
         here = Path(__file__).resolve()
         if "/AppTranslocation/" in str(here):
@@ -141,10 +189,29 @@ def _install_kind() -> str:
         return "Flatpak"
     if os.environ.get("APPIMAGE"):
         return "AppImage"
-    backend = Path(__file__).resolve().parents[2]
     if (backend.parent / ".git").exists():
         return "source checkout"
     return "deb/rpm"
+
+
+def _venv() -> str:
+    """The backend's environment and the length of its path: torch's deepest files add about
+    150 characters, and Windows refuses paths over 260 unless long paths are on."""
+    prefix = sys.prefix
+    return f"venv {prefix} ({len(prefix)} characters)"
+
+
+def _video_encoders(choice: str) -> str:
+    """The H.264 encoders the screen recorder would try for `choice`, best first, that this
+    ffmpeg has (no trial encode here: that runs when a recording starts)."""
+    try:
+        from ..screen import media
+
+        have = media.ffmpeg_encoders()
+        order = [e for e in media.encoder_candidates(choice) if media.ENCODER_NAMES[e] in have]
+    except Exception as e:
+        return f"video encoders: unknown ({e.__class__.__name__})"
+    return "video encoders (ffmpeg has): " + (", ".join(order) if order else "none")
 
 
 def _version(dist: str) -> str:
@@ -207,19 +274,21 @@ def build_report(app: AppContext, log_lines: int = 200) -> str:
         f"generated {datetime.now().isoformat(timespec='seconds')}",
         "",
         "### System",
-        f"backend {_version('mnemosyne-backend')} ({_install_kind()})",
+        f"backend {_version('mnemosyne-backend')} ({install_kind()})",
         f"python {platform.python_version()}",
-        f"os {_os_name()}, kernel {platform.release()}",
-        f"session {session}",
+        _venv(),
+        f"os {_os_name()}" + ("" if sys.platform == "win32" else f", kernel {platform.release()}"),
+        *([] if sys.platform == "win32" else [f"session {session}"]),
         *_gpu(),
         f"whisperx {_version('whisperx')}, onnx-asr {_version('onnx-asr')}, "
         f"pyannote.audio {_version('pyannote.audio')}, nemo-toolkit {_version('nemo-toolkit')}",
         *(
             _capture_helper()
-            if sys.platform == "darwin"
+            if sys.platform in ("darwin", "win32")
             else [f"pw-record: {'found' if shutil.which('pw-record') else 'not found'}"]
         ),
         _ffmpeg(),
+        _video_encoders(getattr(settings, "video_encoder", "auto")),
         "",
         "### Engines",
         f"transcriber {settings.transcriber}, diarizer {settings.diarizer}, "

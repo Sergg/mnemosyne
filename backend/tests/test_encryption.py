@@ -184,19 +184,24 @@ def test_turn_on_lock_unlock_turn_off(settings, keystore, tmp_path):
     empty = MemoryKeyStore()
     app = create_app(settings, keystore=empty)
     with TestClient(app) as client:
-        assert client.get("/api/encryption").json() == {"enabled": True, "locked": True}
+        assert client.get("/api/encryption").json() == {
+            "enabled": True,
+            "locked": True,
+            "available": True,
+            "unavailable": "",
+        }
         assert client.get("/api/sessions").status_code == 423
         wrong = recovery_code(bytes(32))
         assert (
             client.post("/api/encryption/unlock", json={"recovery_code": wrong}).status_code == 400
         )
         ok = client.post("/api/encryption/unlock", json={"recovery_code": code})
-        assert ok.json() == {"enabled": True, "locked": False}
+        assert ok.json() == {"enabled": True, "locked": False, "available": True, "unavailable": ""}
         assert empty.get() == parse_recovery_code(code)  # back in the keyring
         assert client.get("/api/sessions/m1").json()["name"] == "Quarterly budget"
 
         off = client.post("/api/encryption/disable").json()
-        assert off == {"enabled": False, "locked": False}
+        assert off == {"enabled": False, "locked": False, "available": True, "unavailable": ""}
         assert empty.get() is None
         session = client.get("/api/sessions/m1").json()
         assert session["audio_file"].endswith(".ogg")

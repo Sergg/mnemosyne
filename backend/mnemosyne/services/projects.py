@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..config import Project, Settings
+from ..fsutil import replace_retry, safe_filename
 from ..models.session import Session
 
 if TYPE_CHECKING:
@@ -54,9 +55,7 @@ def of_session(settings: Settings, session: Session) -> Project | None:
 
 def folder_name(name: str) -> str:
     """A project name as one folder or file name."""
-    from ..export.obsidian import sanitize_filename
-
-    return sanitize_filename(name.replace("/", "-"))
+    return safe_filename(name.replace("/", "-").replace("\\", "-"))
 
 
 def folder(settings: Settings, project: Project) -> str:
@@ -232,7 +231,6 @@ def follow_note(app: AppContext, session: Session, path: Path, vault: Path) -> N
     """The meeting's note was written to another folder before (another project, or none):
     move it to `path`, with its merge record, so the user's edits stay with it. Only a note of
     ours with the same file name, and only when nothing is at `path` yet."""
-    import os
 
     from .vault_sync import is_ours
 
@@ -261,7 +259,7 @@ def follow_note(app: AppContext, session: Session, path: Path, vault: Path) -> N
         if not is_ours(old.read_text(encoding="utf-8")):
             return
         path.parent.mkdir(parents=True, exist_ok=True)
-        os.replace(old, path)
+        replace_retry(old, path)
     except OSError:
         logger.warning("Could not move the note of %s to %s", session.id, path, exc_info=True)
         return

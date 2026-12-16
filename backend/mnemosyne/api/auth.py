@@ -67,11 +67,14 @@ SHARE_PREFIX = "/api/share/"
 # - /api/system/main: the main computer this one uses (services/main_computer.py), set when the
 #   shell's remote access connects and cleared when it disconnects. The route itself also refuses
 #   anything not from the desktop app, whatever token it carries.
+# - /api/system/shutdown: the shell quitting asks its backend to end cleanly (Windows has no
+#   SIGTERM); the route also refuses anything not from the desktop app.
 # The virtual microphone: the tray's "Virtual mic" item and `mnemosyne --mic on|off`.
 LOCAL_PATHS = {
     "/api/system/attach",
     "/api/system",
     "/api/system/main",
+    "/api/system/shutdown",
     "/api/audio/virtual-mic",
     "/api/gdrive/callback",  # Google's sign-in sends the browser back here (services/gdrive.py)
 }

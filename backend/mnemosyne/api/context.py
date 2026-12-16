@@ -367,10 +367,10 @@ class AppContext:
         from ..storage.crypto import derive, key_check, system_keystore
 
         settings.data_dir.mkdir(parents=True, exist_ok=True)
-        if sys.platform == "darwin":  # recorders (the capture sidecar) log beside the backend's
-            from ..audio import coreaudio
+        if sys.platform in ("darwin", "win32"):  # the capture sidecar logs beside the backend
+            from ..audio import sidecar
 
-            coreaudio.configure(settings.data_dir)
+            sidecar.configure(settings.data_dir)
         from ..services.backup import apply_path_rebase, apply_pending_restore
 
         apply_pending_restore(settings)  # before the database (and its key check) is opened
@@ -715,8 +715,8 @@ class AppContext:
                 self.capture_apps_now = []
                 continue
             try:
-                if sys.platform == "darwin":
-                    from ..audio.coreaudio import capture_processes
+                if sys.platform in ("darwin", "win32"):  # the capture sidecar's `apps`
+                    from ..audio.sidecar import capture_processes
 
                     processes = await asyncio.to_thread(capture_processes)
                     self.poll_capture_apps(processes=processes)

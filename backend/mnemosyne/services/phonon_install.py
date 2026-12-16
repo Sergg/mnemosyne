@@ -61,6 +61,15 @@ def on_mac() -> bool:
     return sys.platform == "darwin"
 
 
+UNSUPPORTED = "Phonon-2 is not available on Windows yet; Parakeet or WhisperX transcribe instead"
+
+
+def supported() -> bool:
+    """Phonon-2 installs here: Linux and the Mac (its pins have no Windows wheels checked yet,
+    docs/plans/2026-12-16-windows.md 11.4)."""
+    return sys.platform != "win32"
+
+
 def requirements() -> Path:
     """This platform's pins."""
     return MAC_REQUIREMENTS if on_mac() else LINUX_REQUIREMENTS
@@ -74,7 +83,8 @@ def installed(data_dir: Path) -> bool:
     """Installed, from the requirements this backend carries (a newer pin set reinstalls)."""
     stamp = home(data_dir) / "installed"
     return (
-        stamp.exists()
+        supported()
+        and stamp.exists()
         and stamp.read_text().strip() == requirements_hash()
         and phonon.managed_program(home(data_dir)).is_file()
     )
@@ -115,6 +125,8 @@ async def _run(args: list[str], report: Report, done: float, env: dict[str, str]
 async def install(data_dir: Path, report: Report, uv: str | None = None) -> None:
     """Install (or bring up to date) Phonon under <data_dir>/phonon. Raises with uv's last lines
     on failure; a failed install leaves no `installed` stamp, so it is not used."""
+    if not supported():
+        raise RuntimeError(UNSUPPORTED)
     uv = uv or uv_binary()
     if uv is None:
         raise RuntimeError("Installing Phonon needs uv, which was not found")

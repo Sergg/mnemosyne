@@ -12,15 +12,17 @@
 plays up to its last fragment). It reads commands on stdin (`snap <path.webp> [quality]`: the
 current frame as a WebP; `stop`) and writes one JSON event per line to stdout and --log:
 started (with `t_first_frame`, unix ns of the video's first frame), snap, source_lost, error,
-stopped. SIGTERM is a clean end. Exit codes: 0 a clean end, 1 the source went away or the
-encoder failed, 2 not supported or no permission, 3 the person cancelled the choice.
+stopped. SIGTERM (Windows: the stop event, mnemosyne/procs.py) is a clean end. Exit codes: 0 a
+clean end, 1 the source went away or the encoder failed, 2 not supported or no permission, 3 the
+person cancelled the choice.
 
 How it records: a SOURCE process writes raw I420 frames of a fixed size to a pipe (Linux:
 gst-launch-1.0 with pipewiresrc on the fd of an xdg-desktop-portal ScreenCast session held by
-this process; a Mac: ffmpeg's avfoundation; --fake: ffmpeg's testsrc2), this process paces them
-to a constant frame rate (the newest frame at each tick, so the video's length is wall time and
-it stays in step with the audio) and feeds an ENCODER (ffmpeg: nvenc, vaapi, x264 or
-VideoToolbox). Never imports anything heavier than jeepney.
+this process; a Mac: ffmpeg's avfoundation; Windows: ffmpeg's ddagrab, Desktop Duplication,
+monitors only; --fake: ffmpeg's testsrc2), this process paces them to a constant frame rate (the
+newest frame at each tick, so the video's length is wall time and it stays in step with the audio)
+and feeds an ENCODER (ffmpeg: nvenc, vaapi, Quick Sync, AMF, x264 or VideoToolbox). Never imports
+anything heavier than jeepney.
 """
 
 EXIT_OK = 0

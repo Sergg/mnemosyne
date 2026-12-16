@@ -91,13 +91,13 @@ def test_mac_install_kind_translocated_and_app_bundle(monkeypatch):
         "/private/var/folders/x/AppTranslocation/ABC/d/Mnemosyne.app/Contents/Resources/"
         "backend/mnemosyne/services/diagnostics.py",
     )
-    assert diagnostics._install_kind() == "macOS app (translocated: move it to Applications)"
+    assert diagnostics.install_kind() == "macOS app (translocated: move it to Applications)"
     monkeypatch.setattr(
         diagnostics,
         "__file__",
         "/Applications/Mnemosyne.app/Contents/Resources/backend/mnemosyne/services/diagnostics.py",
     )
-    assert diagnostics._install_kind() == "macOS app"
+    assert diagnostics.install_kind() == "macOS app"
 
 
 def test_ffmpeg_line_reports_path_and_first_version_line(monkeypatch):

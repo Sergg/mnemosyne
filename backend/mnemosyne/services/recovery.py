@@ -12,7 +12,6 @@ import asyncio
 import json
 import logging
 import os
-import signal
 import struct
 import time
 from datetime import datetime
@@ -21,6 +20,7 @@ from typing import TYPE_CHECKING
 
 import psutil
 
+from .. import procs
 from ..audio.capture import AudioDevice, RecordingSession, convert_to_opus
 from ..audio.mixer import mix_audio_files
 from ..models.base import ApiModel
@@ -110,25 +110,35 @@ def repair_wav(path: Path, fix: bool = True) -> float:
     return 0.0
 
 
-# What the recorder processes are called: pw-record on Linux, the capture sidecar on macOS.
+# What the recorder processes are called: pw-record on Linux, the capture sidecar on macOS and
+# Windows (`mnemosyne-capture.exe` there: compared without the extension).
 RECORDER_NAMES = ("pw-record", "mnemosyne-capture")
+
+
+def _program(name: str) -> str:
+    base = os.path.basename(name)
+    return base[:-4] if base.lower().endswith(".exe") else base
 
 
 def _recorders_writing(paths: set[str]) -> list[int]:
     """pids of recorder processes (RECORDER_NAMES) whose output is one of `paths`."""
+    paths = paths | {os.path.normcase(p) for p in paths}  # Windows: paths ignore case
     pids = []
     for proc in psutil.process_iter(["pid", "name", "cmdline"]):
         info = proc.info
         argv = info.get("cmdline") or []
         # argv[0] first: a recorder started with another argv[0] has a different kernel name.
-        names = {os.path.basename(argv[0])} if argv else set()
-        names.add(info.get("name") or "")
+        names = {_program(argv[0])} if argv else set()
+        names.add(_program(info.get("name") or ""))
         # The screen recorder is Python: `python -m mnemosyne.screen record ...` (audio/video.py).
         screen = "mnemosyne.screen" in argv[1:3] and "record" in argv[1:4]
         if not names & set(RECORDER_NAMES) and not screen:
             continue
         # The output is an argument, alone or as `--flag=path`.
-        if any(a in paths or a.partition("=")[2] in paths for a in argv[1:]):
+        if any(
+            a in paths or os.path.normcase(a) in paths or a.partition("=")[2] in paths
+            for a in argv[1:]
+        ):
             pids.append(info["pid"])
     return pids
 
@@ -151,7 +161,8 @@ def _is_python(pid: int) -> bool:
 def recorder_owner(wavs: list[Path]) -> int | None:
     """The pid of a live backend still recording to `wavs`, if any. Its recorders are its own
     business: the recording is not interrupted, just not ours. (An orphaned recorder's parent
-    is init or a subreaper such as systemd --user, never Python.)"""
+    is init or a subreaper such as systemd --user, never Python. Windows does not reparent:
+    there the parent pid is a dead process's, which is not Python either.)"""
     for pid in _recorders_writing({str(p) for p in wavs}):
         parent = _parent(pid)
         if parent and parent != os.getpid() and _is_python(parent):
@@ -161,23 +172,18 @@ def recorder_owner(wavs: list[Path]) -> int | None:
 
 def stop_orphan_recorders(wavs: list[Path], timeout: float = 3.0) -> int:
     """Stop recorder processes left over from a previous backend that still write to `wavs`.
-    SIGTERM lets the recorder finish its header. Returns how many were stopped."""
+    A stop request (SIGTERM; the stop event on Windows) lets the recorder finish its header.
+    Returns how many were stopped."""
     pids = _recorders_writing({str(p) for p in wavs})
     for pid in pids:
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
+        procs.request_stop(pid, wait_for_event=0)
     waiting = list(pids)
     deadline = time.monotonic() + timeout
     while waiting and time.monotonic() < deadline:
         time.sleep(0.1)
-        waiting = [p for p in waiting if psutil.pid_exists(p)]
+        waiting = [p for p in waiting if procs.alive(p)]
     for pid in waiting:  # the header is repaired afterwards anyway
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        procs.kill(pid)
     return len(pids)
 
 

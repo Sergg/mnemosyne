@@ -27,6 +27,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
+from .. import procs
 from ..models.base import ApiModel
 
 if TYPE_CHECKING:
@@ -39,7 +40,7 @@ RECORDER_KIND = {"window": "window", "monitor": "monitor", "all_monitors": "all"
 VideoStateName = Literal["starting", "recording", "lost", "failed", "stopped"]
 
 START_WAIT = 3.0  # seconds a start answers within; a choice dialog takes longer (`starting`)
-STOP_WAIT = 25.0  # seconds a recorder gets to close its file after SIGTERM (its own worst: 18)
+STOP_WAIT = 25.0  # seconds a recorder gets to close its file once asked (its own worst: 18)
 SNAP_WAIT = 15.0
 MIN_FREE = 1 << 30  # under 1 GB free: no video (the audio matters more)
 # Bytes an hour of video takes (balanced, one 1080p monitor at 10 fps), for the space warning.
@@ -418,8 +419,8 @@ async def start_video(
             displays = remembered.get("displays", []) or []
             vp.label = remembered.get("label", "")
     if request.auto and not fake_wanted() and not (token or displays):
-        if sys.platform == "darwin" and request.kind != "window":
-            pass  # a Mac records the main display without asking
+        if sys.platform in ("darwin", "win32") and request.kind != "window":
+            pass  # a Mac and Windows record the main display without asking
         else:
             return fail("not_remembered")
     log = recording.output_dir / f"{recording.session_id}_video_{seg}.log"
@@ -431,6 +432,7 @@ async def start_video(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
             env=_clean_env(),
+            **procs.no_window_kwargs(),
         )
     except OSError as e:
         return fail("unsupported", f"The screen recorder did not start: {e}")
@@ -455,22 +457,15 @@ def _clean_env() -> dict[str, str]:
 
 
 async def stop_video(vp: VideoProcess | None) -> None:
-    """End one recorder: SIGTERM closes its file cleanly (the encoder writes its last fragment);
-    after STOP_WAIT it is killed. Idempotent."""
+    """End one recorder: a stop request (SIGTERM; its stop event on Windows, procs.py) closes
+    its file cleanly (the encoder writes its last fragment); after STOP_WAIT it is killed with
+    its ffmpeg children. Idempotent."""
     if vp is None or vp.process is None:
         return
     proc = vp.process
     vp.stopping = True
     if proc.returncode is None:
-        try:
-            proc.terminate()
-        except ProcessLookupError:
-            pass
-        try:
-            await asyncio.wait_for(proc.wait(), STOP_WAIT)
-        except TimeoutError:
-            proc.kill()
-            await proc.wait()
+        await procs.stop(proc, grace=STOP_WAIT, group=True)
     if vp.reader is not None:
         try:
             await asyncio.wait_for(asyncio.shield(vp.reader), 2.0)
@@ -530,6 +525,7 @@ def probe(path: Path | str) -> dict:
             capture_output=True,
             text=True,
             timeout=120,
+            **procs.no_window_kwargs(),
         )
         data = json.loads(out.stdout or "{}")
         stream = (data.get("streams") or [{}])[0]
@@ -576,6 +572,7 @@ def remux(src: Path, dest: Path, seconds: float | None = None) -> dict:
         capture_output=True,
         text=True,
         timeout=3600,
+        **procs.no_window_kwargs(),
     )
     info = probe(tmp) if tmp.exists() else {}
     if not info.get("duration"):
@@ -724,6 +721,7 @@ def doctor() -> dict:
             text=True,
             timeout=30,
             env=_clean_env(),
+            **procs.no_window_kwargs(),
         )
         data = json.loads(out.stdout.strip().splitlines()[-1])
     except Exception as e:

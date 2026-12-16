@@ -15,11 +15,11 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import getpass
 import ipaddress
 import json
 import logging
 import os
-import pwd
 import shutil
 import socket
 import ssl
@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .. import access
+from ..procs import no_window_kwargs
 
 if TYPE_CHECKING:
     from ..api.context import AppContext
@@ -69,13 +70,62 @@ def lan_addresses() -> list[str]:
     return [ip for ip in found if not ipaddress.ip_address(ip).is_loopback]
 
 
-def owner_name() -> str:
-    """The person at this computer, from the system account."""
+def login_name() -> str:
+    """This account's login name ("" when it cannot be told)."""
     try:
+        return getpass.getuser()
+    except Exception:  # no USER/LOGNAME and no passwd entry (a container), or no USERNAME
+        return ""
+
+
+def owner_name() -> str:
+    """The person at this computer, from the system account: its full name when the system
+    has one (the GECOS field; Windows' display name), else the login name."""
+    if sys.platform == "win32":
+        return _windows_display_name() or login_name() or "Owner"
+    try:
+        import pwd
+
         entry = pwd.getpwuid(os.getuid())
         return entry.pw_gecos.split(",")[0].strip() or entry.pw_name
-    except KeyError:
-        return "Owner"
+    except (ImportError, KeyError):
+        return login_name() or "Owner"
+
+
+def _windows_display_name() -> str:
+    """GetUserNameExW(NameDisplay): the account's full name ("" for a local account without
+    one, or when the domain controller cannot be reached)."""
+    try:
+        import ctypes
+
+        secur32 = ctypes.WinDLL("secur32", use_last_error=True)
+        size = ctypes.c_ulong(0)
+        name_display = 3
+        secur32.GetUserNameExW(name_display, None, ctypes.byref(size))
+        if not size.value:
+            return ""
+        buf = ctypes.create_unicode_buffer(size.value)
+        if not secur32.GetUserNameExW(name_display, buf, ctypes.byref(size)):
+            return ""
+        return buf.value.strip()
+    except Exception:
+        return ""
+
+
+# Where Tailscale's installer puts its CLI on Windows (it is not always on PATH).
+_TAILSCALE_WINDOWS = (
+    Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Tailscale" / "tailscale.exe"
+)
+
+
+def tailscale_binary() -> str | None:
+    """The tailscale CLI, or None when Tailscale is not installed."""
+    found = shutil.which("tailscale")
+    if found:
+        return found
+    if sys.platform == "win32" and _TAILSCALE_WINDOWS.is_file():
+        return str(_TAILSCALE_WINDOWS)
+    return None
 
 
 def ensure_certificate(folder: Path, hosts: list[str]) -> tuple[Path, Path]:
@@ -144,13 +194,17 @@ def this_machine() -> list[str]:
 
 
 def _run(args: list[str], timeout: float) -> subprocess.CompletedProcess:
-    return subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+    if args and args[0] == "tailscale":
+        args = [tailscale_binary() or "tailscale", *args[1:]]
+    return subprocess.run(
+        args, capture_output=True, text=True, timeout=timeout, **no_window_kwargs()
+    )
 
 
 def tailscale_name() -> str:
     """This machine's Tailscale name when the tailnet issues HTTPS certificates for it ("" when
     Tailscale is missing, stopped, or HTTPS certificates are off in its admin console)."""
-    if not shutil.which("tailscale"):
+    if not tailscale_binary():
         return ""
     try:
         out = _run(["tailscale", "status", "--json"], timeout=5)
@@ -180,13 +234,19 @@ def tailscale_cert(folder: Path, name: str) -> tuple[Path, Path]:
         detail = (out.stderr or out.stdout).strip().splitlines()
         message = detail[-1] if detail else f"exit {out.returncode}"
         if "access denied" in message.lower() or "permission" in message.lower():
-            user = pwd.getpwuid(os.getuid()).pw_name
-            message = (
-                "Tailscale only gives certificates to its operator: run "
-                f"`sudo tailscale set --operator={user}` once, then try again"
-            )
+            if sys.platform == "win32":
+                message = (
+                    "Tailscale refused to make a certificate: run `tailscale cert` once in a "
+                    "terminal opened as administrator, then try again"
+                )
+            else:
+                message = (
+                    "Tailscale only gives certificates to its operator: run "
+                    f"`sudo tailscale set --operator={login_name()}` once, then try again"
+                )
         raise RuntimeError(message)
-    key.chmod(0o600)
+    if os.name != "nt":
+        key.chmod(0o600)
     return cert, key
 
 

@@ -22,6 +22,7 @@
 	import LocalModelCard from './LocalModelCard.svelte';
 	import RemoteConnect from './RemoteConnect.svelte';
 	import { connectionState } from '$lib/stores/connection.svelte.js';
+	import { desktopCalendarHere, onMac, onWindows } from '$lib/app/platform.js';
 
 	type Step = 'Welcome' | 'This computer' | 'Audio' | 'Transcription' | 'Summaries' | 'Notes & calendar' | 'Main computer' | 'Done';
 	// The first question: does this computer do the work, or use one you already have?
@@ -145,7 +146,8 @@
 			: system?.diarizer_in_use === 'pyannote'
 				? 'Uses pyannote with your Hugging Face token.'
 				: system?.onnx_diarizer
-					? 'Uses small models on the CPU (about 75 MB, downloaded the first time it runs); no account needed, and voices are recognised across meetings. With an NVIDIA GPU, Nemotron is used instead.'
+					? 'Uses small models on the CPU (about 75 MB, downloaded the first time it runs); no account needed, and voices are recognised across meetings.' +
+						(onWindows(system) || onMac(system) ? '' : ' With an NVIDIA GPU, Nemotron is used instead.')
 					: 'Not available on this install: lines are labelled by channel (you vs. everyone else).'
 	);
 
@@ -435,7 +437,7 @@
 				<span class="block text-xs text-gray-500">Recordings are named after the meeting in progress, and you get a brief of what's open from last time.</span>
 				<select bind:value={calendarSource} class={input} aria-label="Calendar source">
 					<option value="off">No calendar</option>
-					{#if !system?.platform.startsWith('Darwin')}
+					{#if desktopCalendarHere(system)}
 						<option value="desktop">This computer's calendars (GNOME Online Accounts)</option>
 					{/if}
 					<option value="ics">A private ICS address</option>

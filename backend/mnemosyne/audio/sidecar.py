@@ -1,13 +1,15 @@
-"""Recording on a Mac: Core Audio through the `mnemosyne-capture` sidecar (capture/, Rust).
+"""Recording on a Mac or Windows through the `mnemosyne-capture` sidecar (capture/, Rust).
 
-Where Linux has `pw-dump` and `pw-record`, a Mac has the sidecar, which keeps pw-record's
-contract (a placeholder-header WAV that grows, stopped with SIGTERM), so levels, capture health,
-the live transcript, recovery and the Opus conversion do not change. This module only builds its
-commands and reads its JSON: audio/capture.py calls it on darwin.
+Where Linux has `pw-dump` and `pw-record`, the other systems have the sidecar (Core Audio on a
+Mac, WASAPI on Windows), which keeps pw-record's contract (a placeholder-header WAV that grows,
+stopped cleanly with SIGTERM, on Windows with its stop event: mnemosyne/procs.py), so levels,
+capture health, the live transcript, recovery and the Opus conversion do not change. This module
+only builds its commands and reads its JSON: audio/capture.py calls it on every OS but Linux.
 
-The sidecar is `MNEMOSYNE_CAPTURE_BIN`, else `mnemosyne-capture` on PATH (the desktop shell puts
-the app's Contents/MacOS there). Device `name` is the Core Audio UID (stable, what the UI saves);
-`id` is the AudioObjectID; the extra entry named "system" is all apps' output.
+The sidecar is `MNEMOSYNE_CAPTURE_BIN`, else `mnemosyne-capture` (`mnemosyne-capture.exe`) on
+PATH (the desktop shell puts the app's Contents/MacOS, or its install folder, there). Device
+`name` is the Core Audio UID or the WASAPI endpoint id (stable, what the UI saves); `id` is the
+sidecar's number for it; the extra entry named "system" is all apps' output.
 
 Echo cancellation on a Mac is Apple's voice processing on the microphone itself: while it is on
 (audio/echo_cancel.py `set_voice_processing`), microphones are recorded with
@@ -21,13 +23,15 @@ import logging
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
+from .. import procs
 from .capture import AudioDevice
 
 logger = logging.getLogger(__name__)
 
-BIN_NAME = "mnemosyne-capture"
+BIN_NAME = "mnemosyne-capture.exe" if sys.platform == "win32" else "mnemosyne-capture"
 SYSTEM_TARGET = "system"  # the sidecar's entry for all apps' output
 LOG_NAME = "capture.log"
 LOG_ROTATE_BYTES = 2_000_000  # capture.log becomes capture.log.1 at the next recording after this
@@ -62,7 +66,9 @@ def voice_processing() -> bool:
 
 def voice_processing_supported() -> tuple[bool, str | None]:
     """Whether this Mac's sidecar can record a microphone through voice processing, and why
-    not. Asks the sidecar's `doctor` once per sidecar file."""
+    not. Asks the sidecar's `doctor` once per sidecar file. Only a Mac has it."""
+    if sys.platform != "darwin":
+        return False, "Echo cancellation is not supported on this system"
     binary = sidecar()
     if binary is None:
         return False, "The capture helper (mnemosyne-capture) is not available"
@@ -97,7 +103,14 @@ def _run_json(subcommand: str, timeout: float):
     if binary is None:
         raise FileNotFoundError("the capture helper (mnemosyne-capture) was not found")
     out = subprocess.run(
-        [binary, subcommand], capture_output=True, text=True, timeout=timeout, check=False
+        [binary, subcommand],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        check=False,
+        **procs.no_window_kwargs(),
     )
     if out.returncode != 0:
         raise RuntimeError(f"exit {out.returncode}: {(out.stderr or '').strip()[:300]}")
@@ -189,7 +202,7 @@ def build_record_command(
     The output is always 16-bit PCM; `format` exists for capture.build_record_command's
     signature. `log=False` for short measurements (level meters) that would only add noise.
     `voice_processing` records a microphone through Apple's voice processing (echo
-    cancellation); it never applies to the system audio or a fake source.
+    cancellation, a Mac only); it never applies to the system audio or a fake source.
 
     `MNEMOSYNE_CAPTURE_FAKE` (test-only, e.g. `tone` or `silence`) records the sidecar's fake
     source in place of the device, so the whole recording machinery can run without hardware.
@@ -197,7 +210,13 @@ def build_record_command(
     cmd = [sidecar() or BIN_NAME, "record"]
     fake = os.environ.get("MNEMOSYNE_CAPTURE_FAKE")
     cmd += ["--fake", fake] if fake else ["--target", device.name or str(device.id)]
-    if voice_processing and not fake and device.is_input and device.name != SYSTEM_TARGET:
+    if (
+        voice_processing
+        and sys.platform == "darwin"
+        and not fake
+        and device.is_input
+        and device.name != SYSTEM_TARGET
+    ):
         cmd.append("--voice-processing")
     cmd += ["--rate", str(sample_rate), "--channels", str(channels)]
     log_file = _recorder_log() if log else None

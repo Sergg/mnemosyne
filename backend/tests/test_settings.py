@@ -1,6 +1,9 @@
 """Settings API: masking, persistence, env precedence, live re-apply."""
 
+import sys
 import tomllib
+
+import pytest
 
 from mnemosyne.config import Settings
 
@@ -16,6 +19,7 @@ def test_get_settings_masks_secrets(client, ctx):
     assert body["config_file"].endswith("config.toml")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes (Windows has no 0o600)")
 def test_put_persists_and_applies(client, ctx, tmp_path):
     resp = client.put(
         "/api/settings",

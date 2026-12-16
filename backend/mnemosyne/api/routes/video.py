@@ -13,6 +13,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 
+from ... import procs
 from ...audio import video as video_mod
 from ...models.base import ApiModel
 from ...models.session import VideoSegment
@@ -48,7 +49,7 @@ class VideoDisplay(ApiModel):
 
 class VideoSources(ApiModel):
     portal: bool  # Linux: the system's dialog chooses
-    displays: list[VideoDisplay] = []  # a Mac: the screens to choose from
+    displays: list[VideoDisplay] = []  # a Mac, Windows: the screens to choose from
 
 
 class RememberedSource(ApiModel):
@@ -70,7 +71,7 @@ async def doctor(ctx: AppContext = Depends(get_ctx)):
 
 @router.get("/sources", response_model=VideoSources)
 async def sources(ctx: AppContext = Depends(get_ctx)):
-    if sys.platform != "darwin":
+    if sys.platform not in ("darwin", "win32"):
         return VideoSources(portal=True)
 
     def listed() -> list[VideoDisplay]:
@@ -79,6 +80,7 @@ async def sources(ctx: AppContext = Depends(get_ctx)):
             capture_output=True,
             text=True,
             timeout=30,
+            **procs.no_window_kwargs(),
         )
         data = json.loads(out.stdout.strip().splitlines()[-1])
         return [

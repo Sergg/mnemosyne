@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING
 import httpx
 
 from .. import config
+from ..fsutil import replace_retry
 from .link import LinkError, endpoint_id_from_ticket
 
 if TYPE_CHECKING:
@@ -124,7 +125,7 @@ class TeamStore:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(asdict(m), f, indent=2)
         os.chmod(tmp, 0o600)
-        tmp.replace(self.path)
+        replace_retry(tmp, self.path)
         self._m = m
         return m
 

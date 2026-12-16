@@ -3,6 +3,7 @@ the stand-in in tests/fake_link.py. The real sidecar is tested in link/tests."""
 
 import asyncio
 import stat
+import sys
 
 import pytest
 
@@ -35,6 +36,7 @@ def test_parse_relays():
     ]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes (Windows has no 0o600)")
 def test_upload_token_is_created_private_and_reused(tmp_path):
     path = tmp_path / "x" / "upload.token"
     token = ensure_upload_token(path)

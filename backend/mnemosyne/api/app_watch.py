@@ -67,10 +67,13 @@ def same_start(a: float | None, b: float | None) -> bool:
 
 
 def _ours(pid: int) -> bool:
-    """Whether the process runs as the user this backend runs as."""
+    """Whether the process runs as the user this backend runs as (Windows has no uids: there
+    the account names are compared)."""
     try:
+        if sys.platform == "win32":
+            return psutil.Process(pid).username() == psutil.Process(os.getpid()).username()
         return psutil.Process(pid).uids().effective == os.getuid()
-    except (psutil.Error, OSError):
+    except (psutil.Error, OSError, AttributeError):
         return False
 
 
@@ -118,9 +121,32 @@ def notify(summary: str, body: str) -> None:
         logger.debug("Desktop notification failed", exc_info=True)
 
 
+# The uvicorn Server this backend runs in (cli.py `set_server`), so an exit can ask it directly.
+_server = None
+
+
+def set_server(server) -> None:
+    """Remember the uvicorn.Server, for `request_exit`."""
+    global _server
+    _server = server
+
+
+def request_exit() -> None:
+    """Shut down the way Ctrl+C does: uvicorn stops serving and runs the app's shutdown (a
+    recording is saved, children are stopped). With the Server known, its `should_exit`;
+    else a signal to ourselves: SIGTERM on POSIX, SIGINT on Windows, where `os.kill(own pid,
+    SIGTERM)` would be TerminateProcess, a hard kill (uvicorn handles SIGINT there)."""
+    if _server is not None:
+        _server.should_exit = True
+        return
+    if sys.platform == "win32":
+        signal.raise_signal(signal.SIGINT)
+    else:
+        os.kill(os.getpid(), signal.SIGTERM)
+
+
 def _exit() -> None:
-    """Shut down the way Ctrl+C does: uvicorn stops serving and runs the app's shutdown."""
-    os.kill(os.getpid(), signal.SIGTERM)
+    request_exit()
 
 
 class AppWatch:

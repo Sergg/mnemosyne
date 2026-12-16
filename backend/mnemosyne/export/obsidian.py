@@ -1,11 +1,11 @@
 """Obsidian vault exporter."""
 
 import logging
-import re
 from collections.abc import Callable, Collection, Mapping
 from datetime import datetime
 from pathlib import Path
 
+from ..fsutil import safe_filename
 from ..models.session import ActionItem, Session
 from .templates import render_meeting_note
 
@@ -13,10 +13,8 @@ logger = logging.getLogger(__name__)
 
 
 def sanitize_filename(name: str) -> str:
-    """Remove characters that are problematic in filenames."""
-    name = re.sub(r'[<>:"/\\|?*]', "", name)
-    name = name.strip(". ")
-    return name or "untitled"
+    """One file name from free text, the same on every OS (fsutil.safe_filename)."""
+    return safe_filename(name)
 
 
 def stem_of(name: str, created_at: datetime) -> str:
@@ -78,6 +76,9 @@ class ObsidianExporter:
         # (sha, ext) -> the file name in attachments/ of an image of the notes that the export
         # wrote there (api/routes/export.py `_images`); None: images are `[image: caption]`.
         self.image_file = image_file
+        # The note's file name without .md when it is not `note_stem` (services/vault_sync.py
+        # `note_file_stem`: another meeting that day has the same name in another case).
+        self.stem: str | None = None
         # asset id -> its copy's name in attachments/ (api/routes/export.py `_resources`): the
         # summary's links to files point there (services/assets.py `vault_body`).
         self.resource_files: dict[str, str] = {}
@@ -172,7 +173,7 @@ class ObsidianExporter:
         output_dir = self.vault_path / self.subfolder
         output_dir.mkdir(parents=True, exist_ok=True)
 
-        output_path = output_dir / f"{note_stem(session)}.md"
+        output_path = output_dir / f"{self.stem or note_stem(session)}.md"
 
         note = self.render(session, resources)
         if write is not None:

@@ -6,6 +6,7 @@ httpx.ASGITransport, as tests/test_sync_*.py do. No audio is played or decoded: 
 header and silence, encoding and mixing are the conftest fakes (`fake_pipewire`)."""
 
 import json
+import sys
 from pathlib import Path
 
 import httpx
@@ -124,6 +125,7 @@ async def finish(ctx, sid: str) -> dict:
 # ---- the laptop's side: PUT/GET/DELETE /api/system/main --------------------------------------
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes (Windows has no 0o600)")
 async def test_the_shell_tells_its_backend_about_the_main_computer(laptop):
     lctx = laptop.state.ctx
     async with client(laptop) as shell:  # no token: the shell never has it

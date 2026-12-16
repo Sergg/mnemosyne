@@ -28,6 +28,8 @@ from pydantic_settings import (
     TomlConfigSettingsSource,
 )
 
+from .fsutil import replace_retry
+
 logger = logging.getLogger(__name__)
 
 
@@ -541,7 +543,9 @@ class Settings(BaseSettings):
     video_fps: int = 10  # 5, 10, 15 or 30
     video_max_width: int = 0  # 0 = 1920 for one source, 3840 for all monitors
     video_quality: Literal["small", "balanced", "sharp"] = "balanced"
-    video_encoder: Literal["auto", "nvenc", "vaapi", "software", "videotoolbox"] = "auto"
+    video_encoder: Literal["auto", "nvenc", "vaapi", "qsv", "amf", "software", "videotoolbox"] = (
+        "auto"
+    )
     video_cursor: bool = True
     # Days before a meeting's video is deleted (its audio stays); 0 = as long as its audio.
     video_retention_days: int = 0
@@ -753,7 +757,7 @@ def _repair_config(error: Exception) -> Settings:
         tmp = path.with_suffix(".toml.tmp")
         tmp.write_text(tomli_w.dumps(kept))
         os.chmod(tmp, 0o600)
-        tmp.replace(path)
+        replace_retry(tmp, path)
         names = ", ".join(sorted(bad))
         note = f"Reset settings this version could not use: {names} (the old file is {broken})"
     logger.error("%s", note)
@@ -782,6 +786,6 @@ def save_settings(settings: Settings, path: Path | None = None) -> Path:
     tmp = path.with_suffix(".toml.tmp")
     tmp.write_text(tomli_w.dumps(data))
     os.chmod(tmp, 0o600)
-    tmp.replace(path)
+    replace_retry(tmp, path)
     logger.info("Saved settings to %s", path)
     return path

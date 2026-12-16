@@ -147,7 +147,9 @@ def cpu_pressure(path: Path = Path("/proc/pressure/cpu")) -> float | None:
     """Share of the last 10 s in which some task waited for a CPU (Linux PSI), in percent.
     Without PSI (the Mac) the 1-minute load average per core stands in: a load of 1.0 per core
     means every core is just kept busy, which is where tasks start to wait, so it maps to the
-    same 40 % the live interval backs off at (PRESSURE_LIMIT); 1.5 per core reads as 60 %."""
+    same 40 % the live interval backs off at (PRESSURE_LIMIT); 1.5 per core reads as 60 %.
+    Windows has no load average worth the name: psutil's CPU use since the last call stands in,
+    90 % busy mapping to the same 40 % (a fully busy CPU is where tasks start to wait)."""
     try:
         for line in path.read_text().splitlines():
             if line.startswith("some "):
@@ -161,6 +163,13 @@ def cpu_pressure(path: Path = Path("/proc/pressure/cpu")) -> float | None:
         try:
             return os.getloadavg()[0] / (os.cpu_count() or 1) * 40.0
         except OSError:
+            pass
+    if sys.platform == "win32":
+        try:
+            import psutil
+
+            return round(float(psutil.cpu_percent(interval=None)) * 40.0 / 90.0, 1)
+        except Exception:  # noqa: BLE001
             pass
     return None
 

@@ -4818,6 +4818,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/system/shutdown": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Shutdown
+         * @description The desktop shell quits (Windows: it has no SIGTERM to send): the backend ends the way
+         *     Ctrl+C ends it, saving a recording and stopping its children (app_watch.request_exit),
+         *     shortly after answering. Only the desktop app on this computer (auth.py LOCAL_PATHS).
+         */
+        post: operations["shutdown_api_system_shutdown_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tasks": {
         parameters: {
             query?: never;
@@ -7129,10 +7151,20 @@ export interface components {
         };
         /** EncryptionStatus */
         EncryptionStatus: {
+            /**
+             * Available
+             * @default true
+             */
+            available: boolean;
             /** Enabled */
             enabled: boolean;
             /** Locked */
             locked: boolean;
+            /**
+             * Unavailable
+             * @default
+             */
+            unavailable: string;
         };
         /**
          * EngineInfo
@@ -10611,7 +10643,7 @@ export interface components {
             /** Video Default */
             video_default?: ("off" | "window" | "monitor" | "all_monitors") | null;
             /** Video Encoder */
-            video_encoder?: ("auto" | "nvenc" | "vaapi" | "software" | "videotoolbox") | null;
+            video_encoder?: ("auto" | "nvenc" | "vaapi" | "qsv" | "amf" | "software" | "videotoolbox") | null;
             /** Video Fps */
             video_fps?: number | null;
             /** Video Max Width */
@@ -11002,7 +11034,7 @@ export interface components {
              * Video Encoder
              * @enum {string}
              */
-            video_encoder: "auto" | "nvenc" | "vaapi" | "software" | "videotoolbox";
+            video_encoder: "auto" | "nvenc" | "vaapi" | "qsv" | "amf" | "software" | "videotoolbox";
             /** Video Fps */
             video_fps: number;
             /** Video Max Width */
@@ -12473,6 +12505,8 @@ export interface components {
             phonon_bytes: number;
             /** Phonon Installable */
             phonon_installable: boolean;
+            /** Phonon Supported */
+            phonon_supported: boolean;
             /** Platform */
             platform: string;
             /** Problems */
@@ -13427,6 +13461,11 @@ export interface components {
             engines: components["schemas"]["EngineInfo"][];
             /** Installable */
             installable: boolean;
+            /**
+             * Supported
+             * @default true
+             */
+            supported: boolean;
         };
         /** VoiceUpdate */
         VoiceUpdate: {
@@ -22309,6 +22348,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SystemRole"];
+                };
+            };
+        };
+    };
+    shutdown_api_system_shutdown_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
         };

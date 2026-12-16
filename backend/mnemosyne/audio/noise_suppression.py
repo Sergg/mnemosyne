@@ -61,6 +61,12 @@ class Denoise:
 
 
 def supported() -> tuple[bool, str | None]:
+    if sys.platform == "win32":
+        return (
+            False,
+            "Noise suppression is not supported on Windows yet. A headset microphone keeps "
+            "background noise down best.",
+        )
     if sys.platform == "darwin":
         return (
             False,

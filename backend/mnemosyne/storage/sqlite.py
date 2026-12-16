@@ -1428,6 +1428,21 @@ class SessionRepository(VoiceRows):
             for r in rows
         ]
 
+    def names_on_day(self, day: str) -> list[tuple[str, str, datetime]]:
+        """(id, name, created_at) of the meetings the caller can read created on `day`
+        (YYYY-MM-DD), oldest first: what two notes of one day are told apart by
+        (services/vault_sync.py `note_file_stem`)."""
+        sql = "SELECT s.id, s.name, s.created_at FROM sessions s WHERE s.created_at LIKE ?"
+        params: list = [day + "%"]
+        scope = self.read_scope()
+        with self._lock:
+            if not scope.everything:
+                cond, more = self._sees(scope, "s")
+                sql += " AND " + cond
+                params += list(more)
+            rows = self._conn.execute(sql + " ORDER BY s.created_at, s.id", params).fetchall()
+        return [(r["id"], r["name"], _dt(r["created_at"])) for r in rows]
+
     def _own_notes(self, session_id: str, notes: str | None) -> str:
         """The notes above the backend's sections (services/notes_sections.py)."""
         from ..services.notes_sections import own_notes

@@ -44,6 +44,6 @@ def test_list_devices_on_a_mac_without_the_helper_runs_nothing(monkeypatch, tmp_
         raise AssertionError("pw-dump must not run on a Mac")
 
     monkeypatch.setattr(sys, "platform", "darwin")
-    monkeypatch.setenv("MNEMOSYNE_CAPTURE_BIN", str(tmp_path / "missing"))  # tests/test_coreaudio
+    monkeypatch.setenv("MNEMOSYNE_CAPTURE_BIN", str(tmp_path / "missing"))  # tests/test_sidecar
     monkeypatch.setattr(capture.subprocess, "run", no_pw_dump)
     assert capture.list_devices() == []

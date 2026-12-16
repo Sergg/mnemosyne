@@ -93,6 +93,7 @@ def test_ticket_names_its_endpoint():
             endpoint_id_from_ticket(bad)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes (Windows has no 0o600)")
 def test_store_keeps_identity_and_peers_privately(tmp_path):
     path = tmp_path / "sync_peers.json"
     store = SyncPeerStore(path)

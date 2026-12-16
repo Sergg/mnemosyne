@@ -4,6 +4,7 @@ in pieces, and a second upload replacing the files instead of copying them. Neve
 
 import base64
 import json
+import sys
 from urllib.parse import parse_qs, urlparse
 
 import httpx
@@ -154,6 +155,7 @@ def test_folder_ids_and_client_names():
     assert gdrive.safe_name("A/B: c") == "A_B_ c"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes (Windows has no 0o600)")
 def test_sign_in_needs_the_client_and_a_live_state(client, ctx, google):
     assert client.post("/api/gdrive/connect").status_code == 409  # no OAuth client yet
     q = _connect(client, ctx)

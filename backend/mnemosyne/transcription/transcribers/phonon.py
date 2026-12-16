@@ -11,13 +11,16 @@ same way as for any remote server.
 
 One server per (command, threads, engine) is shared by the transcribers that use it; it stops
 when the last one unloads, and dies with the backend: PR_SET_PDEATHSIG on Linux, a guard process
-on the Mac (phonon_guard.py), which has no such thing. On the Mac our own install runs Fermion's
-MLX engine (FERMION_DEVICE=mlx, on the GPU); when a server does not start with it, it is started
-once more with the CPU engine (FERMION_DEVICE=cpu), and that install keeps the CPU engine for the
-life of the backend (`_cpu_fallback`, a `[mnemosyne]` line in phonon.log). A failed or slow model
-download is not retried that way: the CPU engine would fetch the same file. Both engines load the
-same unpacked files (model.fermion and config.json, pinned in MODEL_FILES). Live transcription
-passes its small thread budget (`live_threads`, `--threads`), so it gets a server of its own.
+on the Mac (phonon_guard.py), which has no such thing. Windows has neither and does not reparent
+orphans (the guard could not tell): there it runs in a process group of its own that stop() kills
+whole, and the desktop shell's job object ends it with the app. On the Mac our own install runs
+Fermion's MLX engine (FERMION_DEVICE=mlx, on the GPU); when a server does not start with it, it is
+started once more with the CPU engine (FERMION_DEVICE=cpu), and that install keeps the CPU engine
+for the life of the backend (`_cpu_fallback`, a `[mnemosyne]` line in phonon.log). A failed or
+slow model download is not retried that way: the CPU engine would fetch the same file. Both
+engines load the same unpacked files (model.fermion and config.json, pinned in MODEL_FILES). Live
+transcription passes its small thread budget (`live_threads`, `--threads`), so it gets a server
+of its own.
 
 The server refuses large uploads (413 for a 33 MB WAV), so audio goes in pieces of about five
 minutes, cut at the quietest moment before each boundary so no word is split; pieces that are
@@ -44,6 +47,7 @@ from pathlib import Path
 import httpx
 import numpy as np
 
+from ... import procs
 from ...audio.mixer import decode_audio
 from ...models.transcript import TranscriptSegment
 from .remote import RemoteTranscriber
@@ -163,6 +167,7 @@ def _free_port() -> int:
 
 
 MAC = sys.platform == "darwin"
+LINUX = sys.platform == "linux"
 # macOS has no PR_SET_PDEATHSIG: the server runs under a guard that watches the backend.
 GUARDED = MAC
 GUARD = Path(__file__).with_name("phonon_guard.py")
@@ -398,8 +403,10 @@ class PhononServer:
         ]
         if self.threads:
             args += ["--threads", str(self.threads)]
-        self._group = GUARDED
-        if GUARDED:  # its own session, so that stop() can kill the guard and the server together
+        # Its own session / process group where stop() must kill a tree: the guard and the server
+        # (a Mac), the server and whatever it started (Windows).
+        self._group = GUARDED or not LINUX
+        if GUARDED:
             args = [sys.executable, "-I", str(GUARD), str(os.getpid()), *args]
         self._proc = subprocess.Popen(
             args,
@@ -407,8 +414,8 @@ class PhononServer:
             stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
             env=server_env(self.home, engine),
-            preexec_fn=None if GUARDED else _die_with_parent,
-            start_new_session=GUARDED,
+            preexec_fn=_die_with_parent if LINUX and not GUARDED else None,
+            **(procs.group_kwargs() if self._group else {}),
         )
 
     async def _wait_healthy(self, timeout: float) -> None:
@@ -431,18 +438,9 @@ class PhononServer:
         proc, self._proc = self._proc, None
         if proc is not None and proc.poll() is None:
             logger.info("Stopping phonon serve")
-            proc.terminate()
-            try:
-                proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                if self._group:  # the guard and the server it runs
-                    try:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                else:
-                    proc.kill()
-                proc.wait()
+            # SIGTERM (Windows: TerminateProcess, it has no stop event); after 10 s killed, with
+            # its group when it has one (the guard and the server it runs).
+            procs.stop_sync(proc, grace=10, group=self._group)
 
 
 _servers: dict[tuple[str, int | None, str | None], PhononServer] = {}

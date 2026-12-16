@@ -1,4 +1,5 @@
-"""PipeWire audio capture: device enumeration and multi-source recording.
+"""Audio capture: device enumeration and multi-source recording (PipeWire on Linux, the
+`mnemosyne-capture` sidecar on a Mac and Windows: audio/sidecar.py).
 
 A browser can be the recorder instead (a team server, api/routes/record.py): its sources are
 recording processes like pw-record's, with a BrowserProcess and negative device ids, and the
@@ -17,6 +18,8 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from .. import procs
 
 
 @dataclass
@@ -156,11 +159,11 @@ class RecordingSession:
 
 
 def list_devices() -> list[AudioDevice]:
-    """List available PipeWire audio devices using pw-dump (on a Mac: the capture sidecar's)."""
-    if sys.platform == "darwin":
-        from . import coreaudio
+    """List available PipeWire audio devices using pw-dump (elsewhere: the capture sidecar's)."""
+    if sys.platform != "linux":
+        from . import sidecar
 
-        return coreaudio.list_devices()
+        return sidecar.list_devices()
     try:
         result = subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=5)
     except subprocess.TimeoutExpired as e:
@@ -216,20 +219,20 @@ def build_record_command(
     PipeWire does not resolve: pw-record then silently falls back to the default
     microphone.) Sources are targeted by node name, which survives restarts.
 
-    On a Mac the command is the capture sidecar's (audio/coreaudio.py); PipeWire's node names
-    and properties mean nothing there. With echo cancellation on, a Mac records microphones
-    through Apple's voice processing (`--voice-processing`).
+    On a Mac and Windows the command is the capture sidecar's (audio/sidecar.py); PipeWire's
+    node names and properties mean nothing there. With echo cancellation on, a Mac records
+    microphones through Apple's voice processing (`--voice-processing`).
     """
-    if sys.platform == "darwin":
-        from . import coreaudio
+    if sys.platform != "linux":
+        from . import sidecar
 
-        return coreaudio.build_record_command(
+        return sidecar.build_record_command(
             device,
             output_path,
             sample_rate,
             channels,
             format,
-            voice_processing=coreaudio.voice_processing(),
+            voice_processing=sidecar.voice_processing(),
         )
     cmd = ["pw-record", f"--rate={sample_rate}", f"--channels={channels}", f"--format={format}"]
     # Named so the meeting-app monitor (audio/streams.py) can tell our streams apart.
@@ -277,10 +280,13 @@ async def start_recording(
 
         # Nothing reads pw-record's output: a pipe would fill up with its warnings over a long
         # meeting and then block it, stopping the recording.
+        # In the backend's process group as before (the shell's group SIGTERM at quit reaches
+        # it); no console window on Windows. procs.stop ends it cleanly.
         process = await asyncio.create_subprocess_exec(
             *cmd,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,
+            **procs.no_window_kwargs(),
         )
 
         session.processes.append(
@@ -315,6 +321,7 @@ async def convert_to_opus(
         str(opus_path),
         stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.PIPE,
+        **procs.no_window_kwargs(),
     )
     _, stderr = await process.communicate()
     if process.returncode != 0:
@@ -323,14 +330,23 @@ async def convert_to_opus(
     return opus_path
 
 
+async def end_process(process: Any, grace: float = 5.0) -> None:
+    """End one recorder cleanly (SIGTERM; its stop event on Windows), killed after `grace`.
+    A BrowserProcess (or a test's stand-in without a pid) is told to terminate as before."""
+    if getattr(process, "pid", None) is None:
+        if process.returncode is None:
+            process.terminate()
+            try:
+                await asyncio.wait_for(process.wait(), timeout=grace)
+            except TimeoutError:
+                process.kill()
+                await process.wait()
+        return
+    await procs.stop(process, grace=grace)
+
+
 async def _terminate(rec: RecordingProcess) -> None:
-    if rec.process.returncode is None:
-        rec.process.terminate()
-        try:
-            await asyncio.wait_for(rec.process.wait(), timeout=5.0)
-        except TimeoutError:
-            rec.process.kill()
-            await rec.process.wait()
+    await end_process(rec.process, grace=5.0)
 
 
 async def stop_capture(session: RecordingSession) -> None:

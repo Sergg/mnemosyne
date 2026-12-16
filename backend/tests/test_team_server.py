@@ -111,7 +111,12 @@ def test_encryption_adopts_the_credential_key(settings, tmp_path):
         assert c.app.state.ctx.master_key == key
     # Restarted with the same credential: unlocked.
     with TestClient(create_app(settings, keystore=CredentialKeyStore(path))) as c:
-        assert c.get("/api/encryption").json() == {"enabled": True, "locked": False}
+        assert c.get("/api/encryption").json() == {
+            "enabled": True,
+            "locked": False,
+            "available": True,
+            "unavailable": "",
+        }
 
 
 def test_encryption_refuses_an_unusable_credential(settings, tmp_path):

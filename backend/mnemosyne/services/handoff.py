@@ -17,6 +17,8 @@ import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ..fsutil import replace_retry
+
 logger = logging.getLogger(__name__)
 
 KEEP = 5000  # the newest hand-offs remembered; a retry comes within days, not thousands later
@@ -74,7 +76,7 @@ class HandoffStore:
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(self._done, f, indent=1)
-            tmp.replace(self.path)
+            replace_retry(tmp, self.path)
 
 
 def store(app) -> HandoffStore:

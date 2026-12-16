@@ -15,6 +15,7 @@ import contextlib
 import json
 import os
 import stat
+import sys
 import time
 
 import httpx
@@ -611,6 +612,7 @@ def _ops(car, op):
     return [o for o in car.ops if o["op"] == op]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes (Windows has no 0o600)")
 def test_joining_pairs_dials_and_keeps_the_membership_privately(settings, sidecar):
     """This computer joins with an app invite: remote access and its API token are made, the
     sidecar pairs WITHOUT a way back (no `peer`) and dials the host; leaving hangs up."""
