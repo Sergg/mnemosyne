@@ -161,7 +161,7 @@ class Recorder:
 
     # -- snapshots -----------------------------------------------------------------------
 
-    def snap(self, path: str, quality: int = 90) -> None:
+    def snap(self, path: str, quality: int = 100) -> None:
         with self.lock:
             frame = self.latest
         t = time.time_ns()
@@ -192,7 +192,7 @@ class Recorder:
                 self.stop.set()
                 return
             if parts[0] == "snap" and len(parts) >= 2:
-                quality = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 90
+                quality = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 100
                 threading.Thread(target=self.snap, args=(parts[1], quality), daemon=True).start()
 
     # -- the loop ------------------------------------------------------------------------

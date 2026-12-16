@@ -118,6 +118,12 @@ import type {
   VideoRequest,
   VideoState,
   VideoSegment,
+  DriveStatus,
+  DrivePlan,
+  Project,
+  ProjectDetail,
+  ProjectInfo,
+  ProjectInput,
   VideoDoctor,
   VideoSources,
   RememberedSource,
@@ -384,6 +390,35 @@ export async function setMeetingType(sessionId: string, name: string): Promise<S
   return request(`/api/sessions/${sessionId}/meeting-type`, { method: 'PUT', body: JSON.stringify({ name }) });
 }
 
+/** Projects (backend services/projects.py): a meeting belongs to at most one. */
+export async function listProjects(): Promise<ProjectInfo[]> {
+  return request('/api/projects');
+}
+
+export async function getProject(id: string): Promise<ProjectDetail> {
+  return request(`/api/projects/${encodeURIComponent(id)}`);
+}
+
+export async function createProject(data: Partial<ProjectInput> & { name: string }): Promise<Project> {
+  return request('/api/projects', { method: 'POST', body: JSON.stringify(data) });
+}
+
+export async function updateProject(id: string, data: ProjectInput): Promise<Project> {
+  return request(`/api/projects/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(data) });
+}
+
+export async function deleteProject(id: string): Promise<{ deleted: string; meetings: number }> {
+  return request(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+/** A meeting's project ("none" for none); `series`: its calendar series joins the project too. */
+export async function setSessionProject(sessionId: string, projectId: string, series = false): Promise<SessionDetail> {
+  return request(`/api/sessions/${sessionId}/project`, {
+    method: 'PUT',
+    body: JSON.stringify({ project_id: projectId, series })
+  });
+}
+
 /** Starter meeting types to copy into Settings (backend services/meeting_type_presets.py). */
 export async function listMeetingTypePresets(): Promise<MeetingType[]> {
   return request('/api/meeting-types/presets');
@@ -536,6 +571,60 @@ export async function saveMarkdownParts(
     method: 'POST',
     body: JSON.stringify(body)
   });
+}
+
+/** The note with its key frames and videos in attachments/, as a zip. */
+export async function exportMarkdownZip(
+  sessionId: string,
+  body: MarkdownExportRequest
+): Promise<{ blob: Blob; filename: string }> {
+  const res = await fetch(`${base()}/api/sessions/${sessionId}/export/markdown/zip`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+    headers: { 'Content-Type': 'application/json', ...connectionState.headers() }
+  });
+  if (!res.ok) {
+    let detail = await res.text();
+    try {
+      detail = JSON.parse(detail).detail ?? detail;
+    } catch {
+      /* plain text */
+    }
+    throw new Error(`${res.status}: ${detail}`);
+  }
+  const name = res.headers.get('x-filename');
+  return { blob: await res.blob(), filename: name ? decodeURIComponent(name) : 'meeting.zip' };
+}
+
+/** That zip written to a path the desktop's save dialog chose (this computer only). */
+export async function saveMarkdownZip(
+  sessionId: string,
+  body: MarkdownExportRequest & { path: string }
+): Promise<{ path: string }> {
+  return request(`/api/sessions/${sessionId}/export/markdown/zip/save`, { method: 'POST', body: JSON.stringify(body) });
+}
+
+// Google Drive (backend services/gdrive.py)
+export async function getDriveStatus(): Promise<DriveStatus> {
+  return request('/api/gdrive/status');
+}
+
+/** The Google sign-in address; open it in the browser. */
+export async function connectDrive(): Promise<{ url: string }> {
+  return request('/api/gdrive/connect', { method: 'POST' });
+}
+
+export async function disconnectDrive(): Promise<void> {
+  await request('/api/gdrive', { method: 'DELETE' });
+}
+
+export async function getDrivePlan(sessionId: string): Promise<DrivePlan> {
+  return request(`/api/sessions/${sessionId}/gdrive`);
+}
+
+/** Send the meeting's video, audio and transcript to its client folder: the `gdrive_upload` job. */
+export async function uploadToDrive(sessionId: string, client: string): Promise<{ job_id: string }> {
+  return request(`/api/sessions/${sessionId}/gdrive`, { method: 'POST', body: JSON.stringify({ client }) });
 }
 
 /** The transcript as SRT or WebVTT subtitles. */

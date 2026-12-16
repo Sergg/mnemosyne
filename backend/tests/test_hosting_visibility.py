@@ -380,6 +380,7 @@ SESSIONLESS = {
     "meeting_app": False,  # an app with a call started on the owner's desktop
     "sync": False,  # library sync progress with the owner's computers
     "share_pull": False,  # pulls from the owner's contacts
+    "gdrive": False,  # the owner's Google Drive was connected
 }
 
 

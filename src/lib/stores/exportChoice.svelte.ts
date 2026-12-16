@@ -8,9 +8,12 @@ export const MARKDOWN_PARTS: { key: MarkdownPart; label: string }[] = [
 	{ key: 'decisions', label: 'Decisions' },
 	{ key: 'action_items', label: 'Tasks' },
 	{ key: 'open_questions', label: 'Open questions' },
+	{ key: 'screens', label: 'On screen (summary of the screens)' },
 	{ key: 'agenda', label: 'Agenda' },
 	{ key: 'resources', label: 'Resources' },
 	{ key: 'bookmarks', label: 'Bookmarks' },
+	{ key: 'keyframes', label: 'Key frames (screenshots)' },
+	{ key: 'video', label: 'Video' },
 	{ key: 'notes', label: 'Notes' },
 	{ key: 'other_notes', label: "Other assistants' notes" },
 	{ key: 'transcript', label: 'Transcript' }

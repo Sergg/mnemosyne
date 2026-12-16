@@ -67,7 +67,13 @@ SettingsUpdate = create_model("SettingsUpdate", **_UPDATABLE)
 PERSONAL_SETTINGS = frozenset(
     {
         "data_dir",  # a path in the owner's home
+        # the owner's Google Drive (services/gdrive.py)
+        "gdrive_client_id",
+        "gdrive_client_secret",
+        "gdrive_root",
+        "gdrive_viewers",
         "local_speaker_name",  # the owner's name
+        "projects",  # the owner's projects (services/projects.py)
         "echo_cancel_mic",  # the owner's microphone
         # remote access, the phone, library sync and contacts (People)
         "phone_url",

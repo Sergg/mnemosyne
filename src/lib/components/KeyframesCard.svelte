@@ -78,6 +78,28 @@
 		}
 	}
 
+	// One frame at full size: fitted to the window, or 1:1 (click the picture) to read small text.
+	let viewing = $state<string | null>(null);
+	let actual = $state(false);
+	const viewed = $derived(frames.find((f) => f.id === viewing) ?? null);
+	function view(kf: Keyframe) {
+		viewing = kf.id;
+		actual = false;
+	}
+	function viewNext(n: number) {
+		const i = frames.findIndex((f) => f.id === viewing);
+		const next = frames[i + n];
+		if (next) view(next);
+	}
+	function onViewerKey(e: KeyboardEvent) {
+		if (!viewing) return;
+		if (e.key === 'Escape') viewing = null;
+		else if (e.key === 'ArrowRight') viewNext(1);
+		else if (e.key === 'ArrowLeft') viewNext(-1);
+		else return;
+		e.preventDefault();
+	}
+
 	function focusEnd(node: HTMLInputElement) {
 		node.focus();
 		node.select();
@@ -108,13 +130,18 @@
 					class="w-60 flex-shrink-0 rounded-lg border bg-gray-900/60 p-2 space-y-1.5 text-xs {suggested ? 'border-dashed border-gray-700 opacity-60' : 'border-gray-800'}"
 					aria-label="Key frame at {clock(kf.at)}"
 				>
-					<button onclick={() => seek(kf.at)} class="block w-full overflow-hidden rounded bg-black" title="Go to {clock(kf.at)}">
+					<div class="group relative">
+						<button onclick={() => (kf.image ? view(kf) : seek(kf.at))} class="block w-full overflow-hidden rounded bg-black" title={kf.image ? 'Open at full size' : `Go to ${clock(kf.at)}`}>
+							{#if kf.image}
+								<img src={keyframeImageUrl(session.id, kf)} alt={kf.note || `Screen at ${clock(kf.at)}`} loading="lazy" class="aspect-video w-full object-contain" />
+							{:else}
+								<span class="flex aspect-video items-center justify-center text-gray-600">No picture</span>
+							{/if}
+						</button>
 						{#if kf.image}
-							<img src={keyframeImageUrl(session.id, kf)} alt={kf.note || `Screen at ${clock(kf.at)}`} loading="lazy" class="aspect-video w-full object-contain" />
-						{:else}
-							<span class="flex aspect-video items-center justify-center text-gray-600">No picture</span>
+							<span class="pointer-events-none absolute right-1 top-1 rounded bg-black/70 px-1 text-[10px] text-gray-300 opacity-0 group-hover:opacity-100">⤢ {kf.image.split('@')[1] ?? ''}</span>
 						{/if}
-					</button>
+					</div>
 					<div class="flex items-center gap-2">
 						<button onclick={() => seek(kf.at)} class="rounded-full bg-gray-800 px-2 py-0.5 font-mono text-sky-300 hover:bg-gray-700" title="Go to this moment">{clock(kf.at)}</button>
 						{#if kf.origin === 'bookmark'}<span class="text-amber-400/80" title="Taken with a bookmark">🔖</span>{/if}
@@ -168,4 +195,38 @@
 			{/each}
 		</div>
 	</section>
+{/if}
+
+<svelte:window onkeydown={onViewerKey} />
+{#if session && viewed?.image}
+	<div class="fixed inset-0 z-50 flex flex-col bg-black/95" role="dialog" aria-modal="true" aria-label="Key frame at {clock(viewed.at)}">
+		<div class="flex items-center gap-3 px-3 py-2 text-xs text-gray-300">
+			<span class="font-mono text-sky-300">{clock(viewed.at)}</span>
+			<span class="truncate">{viewed.note}</span>
+			<span class="text-gray-500">{viewed.image.split('@')[1] ?? ''}</span>
+			<span class="flex-1"></span>
+			<button onclick={() => viewNext(-1)} class="px-2 hover:text-white" aria-label="Previous frame" title="Previous (←)">‹</button>
+			<button onclick={() => viewNext(1)} class="px-2 hover:text-white" aria-label="Next frame" title="Next (→)">›</button>
+			<button onclick={() => (actual = !actual)} class="px-2 hover:text-white">{actual ? 'Fit' : '1:1'}</button>
+			<button
+				onclick={() => {
+					const at = viewed?.at ?? 0;
+					viewing = null;
+					seek(at);
+				}}
+				class="px-2 hover:text-white"
+			>Go to this moment</button>
+			<a href={keyframeImageUrl(session.id, viewed)} download class="px-2 hover:text-white">Download</a>
+			<button onclick={() => (viewing = null)} class="px-2 text-lg leading-none hover:text-white" aria-label="Close" title="Close (Esc)">✕</button>
+		</div>
+		<div class="flex-1 overflow-auto {actual ? '' : 'flex items-center justify-center'}">
+			<button onclick={() => (actual = !actual)} class="block {actual ? 'cursor-zoom-out' : 'cursor-zoom-in m-auto'}" title={actual ? 'Fit to the window' : 'Actual size'}>
+				<img
+					src={keyframeImageUrl(session.id, viewed)}
+					alt={viewed.note || `Screen at ${clock(viewed.at)}`}
+					class={actual ? 'max-w-none' : 'max-h-[calc(100vh-3rem)] max-w-full object-contain'}
+				/>
+			</button>
+		</div>
+	</div>
 {/if}

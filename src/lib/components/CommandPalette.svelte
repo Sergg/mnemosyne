@@ -112,6 +112,7 @@
 			view('home', 'Home'),
 			view('ask', 'Ask your meetings'),
 			view('tasks', 'Tasks'),
+			...(connectionState.ownsPersonal && !connectionState.inTeam ? [view('projects', 'Projects')] : []),
 			view('people', 'People'),
 			view('topics', 'Topics'),
 			view('digest', 'Weekly digest'),

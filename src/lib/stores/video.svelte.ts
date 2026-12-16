@@ -31,7 +31,7 @@ class VideoStore {
   remembered = $state<RememberedSource[]>([]);
   /** Settings: the default kind (also what automatic recordings use) and "remember the source". */
   defaultKind = $state<VideoKind>('off');
-  rememberSource = $state(true);
+  rememberSource = $state(false);
   /** The kind chosen for the next recording made by hand, and on a Mac its display. */
   choice = $state<VideoKind>('off');
   displayId = $state<string | null>(null);
@@ -85,7 +85,7 @@ class VideoStore {
         const [doctor, settings] = await Promise.all([api.getVideoDoctor(), api.getSettings()]);
         this.doctor = doctor;
         this.doctorFailed = false;
-        this.applySettings(settings.values.video_default ?? 'off', settings.values.video_remember_source ?? true);
+        this.applySettings(settings.values.video_default ?? 'off', settings.values.video_remember_source ?? false);
         if (doctor.kinds.length && !doctor.team_server) {
           this.sources = await api.getVideoSources().catch(() => null);
           await this.loadRemembered();
@@ -152,6 +152,15 @@ class VideoStore {
   }
 
   /** Record from another source (or start video in a recording without it). */
+  /** Start the screen in a recording that has no video (it was started with audio only). */
+  async startIn(sessionId: string, kind?: RecordedKind): Promise<VideoState | null> {
+    if (this.sessionId !== sessionId) {
+      this.sessionId = sessionId;
+      this.state = null;
+    }
+    return this.switchSource(kind);
+  }
+
   async switchSource(kind?: RecordedKind, sourceId?: string): Promise<VideoState | null> {
     const sid = this.sessionId;
     if (!sid || this.busy) return null;

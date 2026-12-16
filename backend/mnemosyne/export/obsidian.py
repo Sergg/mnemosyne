@@ -93,6 +93,8 @@ class ObsidianExporter:
         self.keyframe_file: Callable[[str], str | None] | None = None
         self.keyframes: list | None = None
         self.videos: list[tuple[str, str]] | None = None
+        self.embed: Callable[[str], str] | None = None  # None: Obsidian's ![[file]]
+        self.project = ""  # the meeting's project note (services/projects.py): frontmatter
 
     def render(self, session: Session, resources: list[str] | None = None) -> str:
         from ..services.assets import vault_body
@@ -143,6 +145,8 @@ class ObsidianExporter:
             keyframes=self.keyframes,
             keyframe_file=self.keyframe_file,
             videos=self.videos,
+            project=self.project,
+            **({"embed": self.embed} if self.embed else {}),
         )
         if self.redact:  # the summary, notes, action items and the rest
             from ..summarization.privacy import redact_identifiers

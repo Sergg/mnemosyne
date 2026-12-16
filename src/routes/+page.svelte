@@ -17,6 +17,7 @@
 	import DigestPanel from '$lib/components/DigestPanel.svelte';
 	import HomeView from '$lib/components/HomeView.svelte';
 	import PeoplePanel from '$lib/components/PeoplePanel.svelte';
+	import ProjectsPanel from '$lib/components/ProjectsPanel.svelte';
 	import QuitDialog from '$lib/components/QuitDialog.svelte';
 	import SatelliteBanner from '$lib/components/SatelliteBanner.svelte';
 	import SessionList from '$lib/components/SessionList.svelte';
@@ -45,6 +46,7 @@
 	const PANELS: Partial<Record<View, { component: Component<{ onOpenSession?: () => void }>; width: string }>> = {
 		ask: { component: AskPanel, width: 'max-w-4xl' },
 		tasks: { component: TasksPanel, width: 'max-w-5xl' },
+		projects: { component: ProjectsPanel, width: 'max-w-6xl' },
 		people: { component: PeoplePanel, width: 'max-w-5xl' },
 		topics: { component: TopicsPanel, width: 'max-w-5xl' },
 		digest: { component: DigestPanel, width: 'max-w-4xl' },

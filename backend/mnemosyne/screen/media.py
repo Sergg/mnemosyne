@@ -13,8 +13,9 @@ import subprocess
 import sys
 from dataclasses import dataclass
 
-QUALITY_CRF = {"small": 30, "balanced": 26, "sharp": 22}
-QUALITY_CQ = {"small": 32, "balanced": 28, "sharp": 24}  # nvenc
+# Screen text needs more than film: "balanced" at CQ 28 left 1080p text soft (~250 MB an hour).
+QUALITY_CRF = {"small": 28, "balanced": 23, "sharp": 19}
+QUALITY_CQ = {"small": 30, "balanced": 24, "sharp": 20}  # nvenc
 QUALITY_BPP = {"small": 0.02, "balanced": 0.04, "sharp": 0.08}  # VideoToolbox bits per pixel
 FRAGMENT_US = 2_000_000  # a fragment every 2 s: a crash loses at most that
 
@@ -372,8 +373,16 @@ def encoder_command(
     ]
 
 
-def snap_command(width: int, height: int, path: str, quality: int = 90) -> list[str]:
-    """One raw frame on stdin to a WebP (the long side at most 2560)."""
+def webp_args(quality: int) -> list[str]:
+    """libwebp options: 100 = lossless (screen text stays sharp: lossy WebP halves the colour
+    resolution and smears small letters), else lossy at that quality."""
+    if quality >= 100:
+        return ["-c:v", "libwebp", "-lossless", "1", "-compression_level", "4"]
+    return ["-c:v", "libwebp", "-quality", str(quality)]
+
+
+def snap_command(width: int, height: int, path: str, quality: int = 100) -> list[str]:
+    """One raw frame on stdin to a WebP (the long side at most 2560), lossless by default."""
     scale = "scale='min(2560,iw)':-2" if width >= height else "scale=-2:'min(2560,ih)'"
     return [
         "ffmpeg",
@@ -393,10 +402,7 @@ def snap_command(width: int, height: int, path: str, quality: int = 90) -> list[
         "1",
         "-vf",
         scale,
-        "-c:v",
-        "libwebp",
-        "-quality",
-        str(quality),
+        *webp_args(quality),
         "-f",
         "webp",
         path,

@@ -22,15 +22,20 @@
 	const BASE_NAV: { view: View; label: string; title: string }[] = [
 		{ view: 'ask', label: 'Ask', title: 'Ask across all meetings' },
 		{ view: 'tasks', label: 'Tasks', title: 'Action items from all meetings' },
+		{ view: 'projects', label: 'Projects', title: 'Meetings grouped by project' },
 		{ view: 'people', label: 'People', title: 'People across your meetings' },
 		{ view: 'topics', label: 'Topics', title: 'Follow a topic across meetings' },
 		{ view: 'digest', label: 'Digest', title: 'Digest of a week of meetings' }
 	];
 	// Reviewers and admins, when supervision is on: meetings with flagged lines.
+	// Projects are this computer's person's: not in a team's library, not for its members.
+	const OWN_NAV = $derived(
+		connectionState.ownsPersonal && !connectionState.inTeam ? BASE_NAV : BASE_NAV.filter((i) => i.view !== 'projects')
+	);
 	const NAV = $derived(
 		canReview(connectionState.me)
-			? [...BASE_NAV, { view: 'review' as View, label: 'Review', title: 'Meetings with flagged lines to review' }]
-			: BASE_NAV
+			? [...OWN_NAV, { view: 'review' as View, label: 'Review', title: 'Meetings with flagged lines to review' }]
+			: OWN_NAV
 	);
 
 	const active = (v: View) => uiState.view === v && !sessionState.activeSession;

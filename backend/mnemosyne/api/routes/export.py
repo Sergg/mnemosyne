@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import FileResponse
 from pydantic import Field, model_validator
 
 from ... import access
@@ -95,8 +96,11 @@ def build_exporter(ctx: AppContext, vault_path: str, session=None) -> ObsidianEx
     tags = [t.strip() for t in st.obsidian_tags.split(",") if t.strip()]
     root = Path(vault_path).expanduser()
     links = st.obsidian_link_notes and bool(vault_path) and vault_path != "."  # ".": no vault set
+    from ...services import projects
+
     own = {st.obsidian_subfolder} | {t.obsidian_folder for t in available_types(st)}
-    return ObsidianExporter(
+    own |= projects.folders(st)
+    exporter = ObsidianExporter(
         vault_path,
         obsidian_folder(st, session) if session is not None else st.obsidian_subfolder,
         tags=tags or None,
@@ -109,6 +113,10 @@ def build_exporter(ctx: AppContext, vault_path: str, session=None) -> ObsidianEx
         continued=continued_notes(ctx, session) if session is not None else None,
         meeting_note=lambda mid: exported_meeting_note(ctx.repo, mid),
     )
+    project = projects.of_session(st, session) if session is not None else None
+    if project is not None:
+        exporter.project = projects.folder_name(project.name)
+    return exporter
 
 
 def _resources(ctx: AppContext, session, exporter: ObsidianExporter) -> list[str]:
@@ -343,6 +351,14 @@ def _export_session(ctx: AppContext, session, vault_path: str, decisions: bool):
             )
         except Exception:
             logger.warning("Daily note failed for session %s", session.id, exc_info=True)
+    from ...services import projects
+
+    project = projects.of_session(st, session)
+    if project is not None and not session.shared_from:
+        try:
+            projects.write_note(ctx, Path(vault_path).expanduser(), project)
+        except Exception:
+            logger.warning("Project note failed after session %s", session.id, exc_info=True)
     if decisions and st.obsidian_decisions_log:
         try:
             write_decisions(ctx, vault_path)
@@ -373,9 +389,12 @@ MarkdownPart = Literal[
     "decisions",
     "action_items",
     "open_questions",
+    "screens",
     "agenda",
     "resources",
     "bookmarks",
+    "keyframes",
+    "video",
     "notes",
     "other_notes",
     "transcript",
@@ -431,8 +450,51 @@ def render_download(
     return _render_one(ctx, session, body.parts, body.obsidian, body.transcript)
 
 
+def _media_sections(ctx: AppContext, exporter, session, parts, files: Path | None) -> None:
+    """The on-screen summary, key frames and video of a download. With `files` (a folder for the
+    zip) their images and videos are written to `files/attachments/` and shown; without, only
+    their words go into the note."""
+    from ...export.obsidian import note_stem
+    from ...export.templates import KeyframeLine, attachment_embed, wiki_embed
+    from ...export.video import caption, keyframe_files, safe_stem
+
+    wanted = set(parts)
+    if not wanted & {"screens", "keyframes", "video"}:
+        return
+    stem = note_stem(session)
+    folder = files / "attachments" if files is not None else None
+    if session.keyframes and wanted & {"screens", "keyframes"}:
+        if folder is not None:
+            exporter.keyframe_file, exporter.keyframes = keyframe_files(ctx, session, folder, stem)
+        else:
+            exporter.keyframes = [
+                KeyframeLine(k.at, None, k.note, k.description or "", k.ocr_text or "")
+                for k in session.keyframes
+                if k.origin != "suggested"
+            ]
+    if session.video_segments and "video" in wanted:
+        videos = []
+        ordered = sorted(session.video_segments, key=lambda v: v.offset)
+        for n, seg in enumerate(ordered, 1):
+            name = ""
+            if folder is not None and seg.path and Path(seg.path).is_file():
+                from ...export.video import _write_copy
+
+                name = f"{safe_stem(stem)}-video-{n}.mp4"
+                folder.mkdir(parents=True, exist_ok=True)
+                _write_copy(ctx, session, seg, Path(seg.path), folder / name)
+            videos.append((name, caption(seg)))
+        exporter.videos = videos
+    exporter.embed = wiki_embed if exporter.block_ids else attachment_embed
+
+
 def _render_one(
-    ctx: AppContext, session, parts: list[str], obsidian: bool, transcript: TranscriptOptions
+    ctx: AppContext,
+    session,
+    parts: list[str],
+    obsidian: bool,
+    transcript: TranscriptOptions,
+    files: Path | None = None,
 ) -> MarkdownExport:
     from ...export.obsidian import ObsidianExporter, note_stem
     from ...export.templates import TranscriptStyle
@@ -454,6 +516,7 @@ def _render_one(
     exporter.include_transcript = True  # the parts decide
     t = transcript
     exporter.transcript_style = TranscriptStyle(t.timestamps, t.merge, t.start, t.end)
+    _media_sections(ctx, exporter, session, parts, files)
     markdown = exporter.render(session, _download_resources(session))
     history.log_access(ctx, session.id, "exported")
     return MarkdownExport(markdown=markdown, filename=f"{note_stem(session)}.md")
@@ -498,6 +561,88 @@ async def save_markdown(
     _this_computer(request)
     made = await asyncio.to_thread(render_download, ctx, session_id, body)
     return {"path": await asyncio.to_thread(_write, body.path, made.markdown.encode())}
+
+
+def _zip_dir(ctx: AppContext) -> Path:
+    """Where a download's zip is put together: on disk in the data folder (it may hold hours of
+    video), never the RAM-backed scratch folder."""
+    folder = ctx.settings.data_dir / ".exports"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def render_zip(ctx: AppContext, session_id: str, body: MarkdownExportRequest) -> tuple[Path, str]:
+    """The note with its key frames and videos in `attachments/`, as a zip file on disk:
+    (path, download name). The caller removes the file."""
+    import shutil
+    import tempfile
+    import zipfile
+
+    session = ctx.sessions.get_session(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+    work = Path(tempfile.mkdtemp(dir=_zip_dir(ctx)))
+    try:
+        made = _render_one(ctx, session, body.parts, body.obsidian, body.transcript, files=work)
+        fd, name = tempfile.mkstemp(dir=_zip_dir(ctx), suffix=".zip")
+        os.close(fd)
+        with zipfile.ZipFile(name, "w") as z:
+            z.writestr(made.filename, made.markdown, compress_type=zipfile.ZIP_DEFLATED)
+            attached = work / "attachments"
+            for f in sorted(attached.glob("*")) if attached.is_dir() else []:
+                # Pictures and video are compressed already.
+                z.write(f, f"attachments/{f.name}", compress_type=zipfile.ZIP_STORED)
+        return Path(name), made.filename.removesuffix(".md") + ".zip"
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+@router.post(
+    "/sessions/{session_id}/export/markdown/zip",
+    response_class=FileResponse,
+    responses={200: {"content": {"application/zip": {}}}},
+)
+async def export_markdown_zip(
+    session_id: str, body: MarkdownExportRequest, ctx: AppContext = Depends(get_ctx)
+):
+    """The note with the chosen parts and the files it shows (key frames, videos with their
+    sound) in `attachments/`, as a zip; the name in content-disposition."""
+    from urllib.parse import quote
+
+    from starlette.background import BackgroundTask
+
+    path, name = await asyncio.to_thread(render_zip, ctx, session_id, body)
+    return FileResponse(
+        path,
+        media_type="application/zip",
+        headers={
+            "content-disposition": f"attachment; filename*=utf-8''{quote(name)}",
+            "x-filename": quote(name),
+        },
+        background=BackgroundTask(path.unlink, missing_ok=True),
+    )
+
+
+@router.post("/sessions/{session_id}/export/markdown/zip/save")
+async def save_markdown_zip(
+    session_id: str,
+    body: SaveMarkdownRequest,
+    request: Request,
+    ctx: AppContext = Depends(get_ctx),
+):
+    """The same zip moved to a path the desktop app's save dialog chose (this computer only)."""
+    import shutil
+
+    _this_computer(request)
+    target = Path(body.path).expanduser()
+    if not target.parent.is_dir():
+        raise HTTPException(status_code=400, detail="That folder does not exist")
+    path, _ = await asyncio.to_thread(render_zip, ctx, session_id, body)
+    try:
+        await asyncio.to_thread(shutil.move, str(path), str(target))
+    finally:
+        path.unlink(missing_ok=True)
+    return {"path": str(target)}
 
 
 class SubtitlesRequest(ApiModel):

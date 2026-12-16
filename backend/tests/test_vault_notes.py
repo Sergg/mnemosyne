@@ -6,6 +6,7 @@ import hashlib
 import os
 import time
 from datetime import date, datetime
+from pathlib import Path
 
 import pytest
 
@@ -284,14 +285,29 @@ def test_a_note_that_is_not_ours_is_overwritten_without_a_record(ctx, vault, sid
     assert not [r for r in sidecar.requests if isinstance(r, dict)]  # no note merge
 
 
-def test_a_note_moved_to_another_folder_starts_again(ctx, vault, sidecar):
+def test_a_note_follows_its_new_folder_with_its_history(ctx, vault, sidecar):
+    """Another folder (a project, a type, the setting): the note moves there with its merge
+    record, so the user's edits go along and no stale copy is left (services/projects.py
+    `follow_note`)."""
     s = _meeting(ctx, vault)
     old = ctx.repo.get_vault_note(s.id)["path"]
     ctx.settings.obsidian_subfolder = "elsewhere"
     path = _export(ctx, s, vault)
     record = ctx.repo.get_vault_note(s.id)
     assert str(path) != old and record["path"] == str(path)
-    assert sidecar.requests[-1]["history"] is None
+    assert not Path(old).exists()
+    assert sidecar.requests[-1]["history"] is not None  # merged, not started again
+
+
+def test_a_note_in_the_new_folder_already_is_not_overwritten_by_the_move(ctx, vault, sidecar):
+    s = _meeting(ctx, vault)
+    old = Path(ctx.repo.get_vault_note(s.id)["path"])
+    ctx.settings.obsidian_subfolder = "elsewhere"
+    target = vault / "elsewhere" / old.name
+    target.parent.mkdir(parents=True)
+    target.write_text("---\ntitle: Mine\n---\n\nMy own.\n", encoding="utf-8")
+    _export(ctx, s, vault)
+    assert old.exists()  # nothing moved over a file that was there
 
 
 def test_a_missing_note_is_written_again(ctx, vault, sidecar):

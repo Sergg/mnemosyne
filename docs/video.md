@@ -29,7 +29,7 @@ Choose the source when you start recording, or set a default in the video settin
 ### The system dialog and remembered sources (Linux)
 
 On Linux the desktop's screen-sharing dialog (xdg-desktop-portal: GNOME, KDE and others) asks which
-window or monitor to share. With remembering the source on (the default) Mnemosyne keeps the portal's
+window or monitor to share. With remembering the source on (off by default) Mnemosyne keeps the portal's
 permission and uses the same source next time without asking. Forget remembered sources in the video
 settings. Some desktops or older portals cannot remember; then the dialog comes every time.
 
@@ -57,7 +57,8 @@ way. Attached videos follow the same rules as recorded ones: deleting, retention
 
 - **While recording**: the frame button while recording, Ctrl+K "Key frame", the tray's "Key frame"
   item, or `mnemosyne --keyframe [--note "the roadmap slide"]` (bind it to a desktop shortcut like
-  `--mark`). The frame on screen at that moment is kept at full quality.
+  `--mark`). The frame on screen at that moment is kept as a lossless WebP (a frame marked while
+  watching is cut from the video file, also lossless); click one to see it at 1:1.
 - A **bookmark** made while video records also keeps a frame (a setting, on by default).
 - **After the meeting**: keep the frame shown in the player, or the frame at a transcript line's moment.
 - Edit a frame's note, move it in time (the picture is taken again) or delete it.
@@ -134,7 +135,10 @@ are using.
 1. **Doctor**: the video settings show no missing package and at least one encoder.
 2. **Window**: start a recording with Window, pick a window in the dialog. The pill shows video
    recording. Type and scroll in that window for a minute, stop. The meeting shows the video and the
-   player follows the audio; seeking in the transcript moves both.
+   player follows the audio, kept in step with the audio element's clock; seeking in the transcript moves both.
+   Under the video: play/pause, ±5 s, frame steps, a seek bar with the key frames on it, a time
+   box to type a time into (m:ss.s), the speed and a larger size. Keys when the video has focus:
+   Space/k, ←/→ (5 s, Shift 1 s), j/l (10 s), `,`/`.` (a frame), f (size).
 3. **Monitor**: the same with one monitor. With remembering on, the next recording starts
    without the dialog.
 4. **All monitors**: with two monitors, one video shows both, placed as arranged (side by side on a Mac).

@@ -247,6 +247,11 @@
 				return `Attached the video “${d.file}” at ${dur(d.offset as number)}${d.matched ? ' (matched by its sound)' : ''}`;
 			case 'video_moved':
 				return `Moved a video to ${dur(d.offset as number)}`;
+			case 'gdrive_uploaded': {
+				const n = (d.files as string[] | undefined)?.length ?? 0;
+				const shared = (d.shared as string[] | undefined) ?? [];
+				return `Sent ${n} file${n === 1 ? '' : 's'} to Google Drive (${d.folder})${shared.length ? `, shared with ${shared.join(', ')}` : ''}`;
+			}
 			case 'video_deleted':
 				return `Video deleted${d.reason === 'retention' ? ' by the retention rule' : ''}; the audio was kept`;
 			case 'audio_deleted':

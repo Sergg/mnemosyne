@@ -16,6 +16,7 @@
 	import { videoState } from '$lib/stores/video.svelte.js';
 	import { getEncryption } from '$lib/api/backend.js';
 	import ObsidianExportAll from './ObsidianExportAll.svelte';
+	import GoogleDriveSettings from './GoogleDriveSettings.svelte';
 	import MeetingTypesSettings from './MeetingTypesSettings.svelte';
 	import { calendarState } from '$lib/stores/calendar.svelte.js';
 	import { checkGitHub, checkIntegration, getIndexStatus, listDesktopCalendars, rebuildIndex } from '$lib/api/backend.js';
@@ -353,7 +354,7 @@
 				connToken = connectionState.token;
 			}
 			loadAutoRecordSettings();
-			videoState.applySettings(settings.values.video_default ?? 'off', settings.values.video_remember_source ?? true);
+			videoState.applySettings(settings.values.video_default ?? 'off', settings.values.video_remember_source ?? false);
 			calendarState.start(); // the calendar may have been turned on, off or changed
 			void refreshMe(); // supervision on or off shows or hides the Review view
 			void publishingState.loadSettings(); // publish host, default expiry, members may publish
@@ -1332,6 +1333,10 @@
 					</p>
 				</div>
 			</section>
+
+			{#if !readOnly}
+				<GoogleDriveSettings />
+			{/if}
 
 			<!-- GitHub -->
 			<section>

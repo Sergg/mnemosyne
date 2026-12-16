@@ -2298,6 +2298,49 @@ files are checked against the SHA-256s recorded at install before each start (a 
 install again when one differs); the engine is stopped after `unload_models_after_minutes` without use, and a
 change of `synthesizer` or `kitten_weights` through `PUT /api/settings` applies to the next narration.
 
+## Google Drive (`/api/gdrive`)
+
+A meeting's video (with its sound), audio and transcript sent to `<gdrive_root>/<client>/` in the
+owner's Google Drive (services/gdrive.py). Owner channel only. Settings: `gdrive_client_id` and
+`gdrive_client_secret` (an OAuth client of type "Desktop app"; the secret is a secret field),
+`gdrive_root` (a folder link or id, blank = My Drive), `gdrive_viewers` (emails given read access
+to each client folder, once, without a notification e-mail). The refresh token lives in
+`<data_dir>/gdrive.json` (0600), never in the settings.
+
+| Method | Path | |
+|---|---|---|
+| GET | `/api/gdrive/status` | `{configured, connected, email, root, viewers}` |
+| POST | `/api/gdrive/connect` | `{url}`: Google's sign-in (PKCE) to open in a browser; Google sends it back to `/api/gdrive/callback` on 127.0.0.1 (auth.py `LOCAL_PATHS`), which answers a small page and publishes `{type: "gdrive", connected: true}` |
+| DELETE | `/api/gdrive` | revokes the token and forgets it |
+| GET | `/api/sessions/{id}/gdrive` | `DrivePlan {client, files: [{name, kind}], viewers, reason, configured}`: the suggested client folder (the meeting's organization, else its type, else "Meetings") and what would be sent; `reason` says why nothing can be |
+| POST | `/api/sessions/{id}/gdrive` | `{client}` ("" = suggested) → `{job_id}` of a `gdrive_upload` job: resumable uploads in 8 MiB pieces, a file with the same name in the folder is replaced (a new version), result `{folder, url, files, shared}`, history `gdrive_uploaded`. 403 for a meeting shared with you, 409 not connected / recording / audio on another computer |
+
+## Projects (`/api/projects`)
+
+A meeting belongs to at most one project (`Session.project_id`, `SessionSummary.project_id`: a project id,
+`""` = none yet, `"none"` = chosen none). Projects are this computer's settings (`settings.projects`, a personal
+setting), so a meeting's project is local: not synced, not in records.
+
+- `GET /api/projects` → `[ProjectInfo]`: `{project, meetings, last_meeting_at, folder}` (`folder`: the vault folder
+  of its meeting notes).
+- `POST /api/projects` `ProjectInput` → `Project` (owner only). 400 without a name or with a folder outside the
+  vault, 409 for a name already taken (any case).
+- `GET /api/projects/{id}` → `ProjectDetail`: the info plus `sessions` (newest first) and `decisions`.
+- `PUT /api/projects/{id}` `ProjectInput` → `Project`; `DELETE /api/projects/{id}` → `{deleted, meetings}` (its
+  meetings stay, without a project). Owner only.
+- `PUT /api/sessions/{id}/project` `{project_id, series}` → `Session`. `series: true` also puts the meeting's
+  calendar series in the project's `match_series` (and takes it out of the others).
+
+`ProjectInput`: `name`, `description`, `color`, `obsidian_folder` (`""` = `<obsidian_subfolder>/<name>`),
+`drive_folder` (`""` = the name), `match`, `match_people`, `match_series`, `match_organizations` (the rules of a
+meeting type, services/meeting_types.py `match_type`), `archived`. A meeting without a project joins the first
+active project whose rules recognize it when it is made or named; `"none"` is never replaced.
+
+Obsidian: the meeting note goes to the project's folder with `project: "[[<name>]]"` in its frontmatter, and a
+project note `<folder>/<name>.md` (`mnemosyne: project`; never over a note of the user's) lists its meetings,
+decisions and open action items. A note whose folder changed (project, type or setting) moves there with its merge
+record. Google Drive's client folder is the project's `drive_folder` (else its name).
+
 ## WebSocket
 
 ### `ws://127.0.0.1:8008/ws`

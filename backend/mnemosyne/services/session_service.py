@@ -78,21 +78,46 @@ class SessionService:
             typed = self.repo.get(typed.id) or typed
         return typed
 
+    # Set by AppContext: the project a meeting without one is recognized as (or None).
+    project_finder = None
+
+    def _projected(self, session: Session | None) -> Session | None:
+        """Put a meeting without a project in the one whose rules recognize it. Never fails
+        what called it."""
+        if session is None or session.project_id or self.project_finder is None:
+            return session
+        try:
+            project = self.project_finder(session)
+        except Exception:
+            logger.warning("No project worked out for %s", session.id, exc_info=True)
+            return session
+        if project is None:
+            return session
+        return self.repo.update_fields(session.id, project_id=project.id) or session
+
+    def _recognized(self, session: Session | None) -> Session | None:
+        return self._projected(self._typed(session))
+
+    def set_project(self, session_id: str, project_id: str) -> Session | None:
+        """Choose a meeting's project ("none" for none)."""
+        return self._notify(self.repo.update_fields(session_id, project_id=project_id or "none"))
+
     def recognize(self, session_id: str) -> Session | None:
-        """Give a meeting without a type the one its calendar event, people or title say."""
-        return self._notify(self._typed(self.repo.get(session_id)))
+        """Give a meeting without a type the one its calendar event, people or title say (and
+        a project the same way)."""
+        return self._notify(self._recognized(self.repo.get(session_id)))
 
     def create_session(
         self, name: str = DEFAULT_SESSION_NAME, created_at: datetime | None = None
     ) -> Session:
         """`created_at`: when the meeting happened, if not now (a recording handed over later)."""
         when = {"created_at": created_at} if created_at is not None else {}
-        session = self._typed(self.repo.save(Session(name=name, own_notes="", **when)))
+        session = self._recognized(self.repo.save(Session(name=name, own_notes="", **when)))
         logger.info("Created session %s: %s", session.id, session.name)
         return self._notify(session)
 
     def rename_session(self, session_id: str, name: str) -> Session | None:
-        return self._notify(self._typed(self.repo.update_fields(session_id, name=name)))
+        return self._notify(self._recognized(self.repo.update_fields(session_id, name=name)))
 
     def set_meeting_type(self, session_id: str, name: str) -> Session | None:
         """Choose a meeting's type ("none" for none); a local-only type makes it local-only."""

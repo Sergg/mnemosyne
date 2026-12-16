@@ -113,9 +113,10 @@
 				ontimeupdate={() => playerState.timeUpdate(el?.currentTime ?? 0)}
 				onratechange={() => (playerState.rate = el?.playbackRate ?? 1)}
 				onloadedmetadata={() => {
-					playerState.duration = el?.duration ?? 0;
+					playerState.measure();
 					playerState.ready();
 				}}
+				ondurationchange={() => playerState.measure()}
 				onerror={checkError}
 				class="hidden"
 			></audio>

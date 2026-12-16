@@ -67,6 +67,7 @@ SECRET_FIELDS = frozenset(
         "slack_webhook_url",
         "matrix_access_token",
         "publish_host_token",
+        "gdrive_client_secret",
     }
 )
 
@@ -119,6 +120,24 @@ class MeetingType(BaseModel):
     watch_for: list[str] = Field(default_factory=list)
     board_sections: list[str] = Field(default_factory=list)
     preset: str = ""  # the preset it was copied from (services/meeting_type_presets.py)
+
+
+class Project(BaseModel):
+    """A project meetings belong to (services/projects.py): its own folder in the vault with a
+    project note, its Google Drive folder, and the rules that put new meetings in it (the same
+    as a meeting type's: calendar series, people, organizations, words in the title)."""
+
+    id: str
+    name: str
+    description: str = ""
+    color: str = ""  # a CSS colour for its chip; "" = the default
+    obsidian_folder: str = ""  # "" = <obsidian_subfolder>/<name>
+    drive_folder: str = ""  # the client folder in Google Drive; "" = the name
+    match: str = ""  # comma-separated words or phrases found in the title, any case
+    match_people: str = ""  # names, emails, "@domain", comma-separated
+    match_series: list[str] = Field(default_factory=list)  # calendar series (Session.series)
+    match_organizations: str = ""  # organization names, comma-separated
+    archived: bool = False  # kept with its meetings, offered for no new one
 
 
 class Settings(BaseSettings):
@@ -450,6 +469,8 @@ class Settings(BaseSettings):
     # Kinds of meeting (standup, 1:1, customer call...) with their own summary style,
     # instructions, Obsidian folder, local-only and auto-record, matched by title.
     meeting_types: list[MeetingType] = Field(default_factory=list)
+    # Projects (services/projects.py); a meeting names its own by id (Session.project_id).
+    projects: list[Project] = Field(default_factory=list)
     # During a recording of a meeting without a type, suggest one from the first minutes of the
     # live transcript (services/type_suggest.py); it never picks by itself.
     meeting_type_suggest: bool = True
@@ -516,7 +537,7 @@ class Settings(BaseSettings):
     # again without asking (the portal's restore token, <data_dir>/video_sources.json); an
     # automatic recording records video only from a remembered source.
     video_default: Literal["off", "window", "monitor", "all_monitors"] = "off"
-    video_remember_source: bool = True
+    video_remember_source: bool = False  # off: the system asks each time, so a source can change
     video_fps: int = 10  # 5, 10, 15 or 30
     video_max_width: int = 0  # 0 = 1920 for one source, 3840 for all monitors
     video_quality: Literal["small", "balanced", "sharp"] = "balanced"
@@ -535,6 +556,13 @@ class Settings(BaseSettings):
     keyframes_timeout: int = 300  # seconds a summary waits for the key frames to be read
     keyframes_prompt_chars: int = 8000  # how much of them the summary prompt gets
     obsidian_export_video: bool = False  # copy the video (with its part's audio) into the vault
+    # Google Drive (services/gdrive.py): an OAuth client of type "Desktop app" from Google Cloud,
+    # the folder meetings go under (URL or id; blank = My Drive) and who is given read access to
+    # each client folder (comma separated emails, e.g. a service account that checks them).
+    gdrive_client_id: str = ""
+    gdrive_client_secret: str = ""
+    gdrive_root: str = ""
+    gdrive_viewers: str = ""
     obsidian_export_keyframes: bool = True  # key frames as images in the note
     backup_include_video: bool = False  # backups carry the video too (they grow a lot)
     # A computer hosting a team takes members' videos when they move a meeting there.

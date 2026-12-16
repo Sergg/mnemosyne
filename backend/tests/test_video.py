@@ -163,6 +163,22 @@ def test_switching_the_source_starts_a_new_segment(client, ctx, fake_pipewire):
 
 
 @needs_ffmpeg
+def test_the_screen_can_be_added_to_a_recording_started_with_audio_only(client, ctx, fake_pipewire):
+    sid = client.post("/api/audio/start", json={"device_ids": [1]}).json()["session_id"]
+    recording = ctx.active_recordings[sid]
+    assert recording.video is None
+    time.sleep(1.0)
+    state = client.post(f"/api/audio/video/{sid}/switch", json={"kind": "monitor"}).json()
+    assert state["kind"] == "monitor"
+    _until(lambda: recording.video is not None and recording.video.state == "recording")
+    time.sleep(1.0)
+    stop = client.post(f"/api/audio/stop/{sid}", json={"transcribe": False}).json()
+    assert _wait(client, stop["job_id"])["status"] == "completed"
+    segs = client.get(f"/api/sessions/{sid}").json()["video_segments"]
+    assert [s["kind"] for s in segs] == ["monitor"] and segs[0]["offset"] > 0.5
+
+
+@needs_ffmpeg
 def test_a_recording_cut_short_by_a_crash_is_still_saved(tmp_path):
     """SIGKILL of the recorder: the encoder still closes the file; a torn tail is read up to its
     last whole fragment."""
@@ -277,3 +293,36 @@ def test_recovery_saves_the_video_of_a_crashed_recording(app, ctx, monkeypatch):
     assert seg["kind"] == "window" and seg["label"] == "Slides"
     assert seg["duration"] > 1.0 and abs(seg["start"] - 0.4) < 0.05
     assert not out.exists() and Path(seg["path"]).exists()
+
+
+def test_a_stop_is_not_a_failed_capture_while_the_video_finishes(monkeypatch, tmp_path):
+    """The audio recorders exit at once, the video takes seconds: the level watcher must not
+    read their exit as "stopped recording" in that time (red notices at every stop)."""
+    import asyncio
+
+    from mnemosyne.audio import capture
+
+    rec = capture.RecordingSession(session_id="s", output_dir=tmp_path, is_recording=True)
+    seen = []
+
+    async def slow_video(recording):
+        seen.append(recording.is_recording)
+
+    monkeypatch.setattr(video, "stop_all", slow_video)
+    asyncio.run(capture.stop_capture(rec))
+    assert seen == [False] and rec.is_recording is False
+
+
+@needs_ffmpeg
+def test_key_frames_are_lossless(tmp_path):
+    """Lossy WebP halved the colour resolution and smeared small screen text: snaps are
+    lossless (VP8L), exactly the pixels of the frame."""
+    from mnemosyne.screen.media import snap_command
+
+    w, h = 64, 36
+    frame = bytes(range(256)) * (w * h // 256) + bytes(w * h // 2)
+    out = tmp_path / "f.webp"
+    done = subprocess.run(snap_command(w, h, str(out)), input=frame, capture_output=True)
+    assert done.returncode == 0, done.stderr
+    data = out.read_bytes()
+    assert data[:4] == b"RIFF" and data[12:16] == b"VP8L"

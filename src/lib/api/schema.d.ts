@@ -1221,6 +1221,60 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/gdrive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Drive Disconnect */
+        delete: operations["drive_disconnect_api_gdrive_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/gdrive/connect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Drive Connect
+         * @description Start the Google sign-in; Google sends the browser back to /api/gdrive/callback here.
+         */
+        post: operations["drive_connect_api_gdrive_connect_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/gdrive/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Drive Status */
+        get: operations["drive_status_api_gdrive_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/glossary/corrections": {
         parameters: {
             query?: never;
@@ -1890,6 +1944,47 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Projects */
+        get: operations["list_projects_api_projects_get"];
+        put?: never;
+        /** Create Project */
+        post: operations["create_project_api_projects_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Project */
+        get: operations["get_project_api_projects__project_id__get"];
+        /** Update Project */
+        put: operations["update_project_api_projects__project_id__put"];
+        post?: never;
+        /**
+         * Delete Project
+         * @description The project only: its meetings stay, without a project (their vault notes stay where
+         *     they are until they are exported again).
+         */
+        delete: operations["delete_project_api_projects__project_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2675,6 +2770,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sessions/{session_id}/export/markdown/zip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Export Markdown Zip
+         * @description The note with the chosen parts and the files it shows (key frames, videos with their
+         *     sound) in `attachments/`, as a zip; the name in content-disposition.
+         */
+        post: operations["export_markdown_zip_api_sessions__session_id__export_markdown_zip_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/export/markdown/zip/save": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Save Markdown Zip
+         * @description The same zip moved to a path the desktop app's save dialog chose (this computer only).
+         */
+        post: operations["save_markdown_zip_api_sessions__session_id__export_markdown_zip_save_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sessions/{session_id}/export/obsidian": {
         parameters: {
             query?: never;
@@ -2819,6 +2955,28 @@ export interface paths {
         put?: never;
         /** Send Followup */
         post: operations["send_followup_api_sessions__session_id__followup_send_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/gdrive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Drive Plan */
+        get: operations["drive_plan_api_sessions__session_id__gdrive_get"];
+        put?: never;
+        /**
+         * Drive Upload
+         * @description Send the meeting's video, audio and transcript to `<root>/<client>/` (the `gdrive_upload`
+         *     job; its result has the folder's link).
+         */
+        post: operations["drive_upload_api_sessions__session_id__gdrive_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3261,6 +3419,23 @@ export interface paths {
          * @description Stop sharing the meeting with this contact; their next pull tells them to forget it.
          */
         delete: operations["delete_peer_share_api_sessions__session_id__peer_shares__person__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/project": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set Session Project */
+        put: operations["set_session_project_api_sessions__session_id__project_put"];
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -6843,6 +7018,60 @@ export interface components {
             /** Start */
             start?: string | null;
         };
+        /** DriveConnect */
+        DriveConnect: {
+            /** Url */
+            url: string;
+        };
+        /** DriveFile */
+        DriveFile: {
+            /** Kind */
+            kind: string;
+            /** Name */
+            name: string;
+        };
+        /** DriveJob */
+        DriveJob: {
+            /** Job Id */
+            job_id: string;
+        };
+        /** DrivePlan */
+        DrivePlan: {
+            /** Client */
+            client: string;
+            /** Configured */
+            configured: boolean;
+            /** Files */
+            files: components["schemas"]["DriveFile"][];
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+            /** Viewers */
+            viewers: string[];
+        };
+        /** DriveStatus */
+        DriveStatus: {
+            /** Configured */
+            configured: boolean;
+            /** Connected */
+            connected: boolean;
+            /** Email */
+            email: string;
+            /** Root */
+            root: string;
+            /** Viewers */
+            viewers: string[];
+        };
+        /** DriveUpload */
+        DriveUpload: {
+            /**
+             * Client
+             * @default
+             */
+            client: string;
+        };
         /** EchoCancelRequest */
         EchoCancelRequest: {
             /** Enabled */
@@ -7740,7 +7969,7 @@ export interface components {
              */
             obsidian: boolean;
             /** Parts */
-            parts: ("properties" | "participants" | "summary" | "decisions" | "action_items" | "open_questions" | "agenda" | "resources" | "bookmarks" | "notes" | "other_notes" | "transcript")[];
+            parts: ("properties" | "participants" | "summary" | "decisions" | "action_items" | "open_questions" | "screens" | "agenda" | "resources" | "bookmarks" | "keyframes" | "video" | "notes" | "other_notes" | "transcript")[];
             /** Session Ids */
             session_ids: string[];
             transcript?: components["schemas"]["TranscriptOptions"];
@@ -7760,7 +7989,7 @@ export interface components {
              */
             obsidian: boolean;
             /** Parts */
-            parts: ("properties" | "participants" | "summary" | "decisions" | "action_items" | "open_questions" | "agenda" | "resources" | "bookmarks" | "notes" | "other_notes" | "transcript")[];
+            parts: ("properties" | "participants" | "summary" | "decisions" | "action_items" | "open_questions" | "screens" | "agenda" | "resources" | "bookmarks" | "keyframes" | "video" | "notes" | "other_notes" | "transcript")[];
             transcript?: components["schemas"]["TranscriptOptions"];
         };
         /** Me */
@@ -8623,6 +8852,155 @@ export interface components {
             /** Remote Access */
             remote_access: boolean;
         };
+        /**
+         * Project
+         * @description A project meetings belong to (services/projects.py): its own folder in the vault with a
+         *     project note, its Google Drive folder, and the rules that put new meetings in it (the same
+         *     as a meeting type's: calendar series, people, organizations, words in the title).
+         */
+        Project: {
+            /**
+             * Archived
+             * @default false
+             */
+            archived: boolean;
+            /**
+             * Color
+             * @default
+             */
+            color: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Drive Folder
+             * @default
+             */
+            drive_folder: string;
+            /** Id */
+            id: string;
+            /**
+             * Match
+             * @default
+             */
+            match: string;
+            /**
+             * Match Organizations
+             * @default
+             */
+            match_organizations: string;
+            /**
+             * Match People
+             * @default
+             */
+            match_people: string;
+            /** Match Series */
+            match_series?: string[];
+            /** Name */
+            name: string;
+            /**
+             * Obsidian Folder
+             * @default
+             */
+            obsidian_folder: string;
+        };
+        /** ProjectChoice */
+        ProjectChoice: {
+            /** Project Id */
+            project_id: string;
+            /**
+             * Series
+             * @default false
+             */
+            series: boolean;
+        };
+        /** ProjectDecision */
+        ProjectDecision: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Session Id */
+            session_id: string;
+            /** Session Name */
+            session_name: string;
+            /** Text */
+            text: string;
+        };
+        /** ProjectDetail */
+        ProjectDetail: {
+            /** Decisions */
+            decisions: components["schemas"]["ProjectDecision"][];
+            /** Folder */
+            folder: string;
+            /** Last Meeting At */
+            last_meeting_at: string | null;
+            /** Meetings */
+            meetings: number;
+            project: components["schemas"]["Project"];
+            /** Sessions */
+            sessions: components["schemas"]["SessionSummary"][];
+        };
+        /** ProjectInfo */
+        ProjectInfo: {
+            /** Folder */
+            folder: string;
+            /** Last Meeting At */
+            last_meeting_at: string | null;
+            /** Meetings */
+            meetings: number;
+            project: components["schemas"]["Project"];
+        };
+        /** ProjectInput */
+        ProjectInput: {
+            /**
+             * Archived
+             * @default false
+             */
+            archived: boolean;
+            /**
+             * Color
+             * @default
+             */
+            color: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Drive Folder
+             * @default
+             */
+            drive_folder: string;
+            /**
+             * Match
+             * @default
+             */
+            match: string;
+            /**
+             * Match Organizations
+             * @default
+             */
+            match_organizations: string;
+            /**
+             * Match People
+             * @default
+             */
+            match_people: string;
+            /** Match Series */
+            match_series?: string[];
+            /** Name */
+            name: string;
+            /**
+             * Obsidian Folder
+             * @default
+             */
+            obsidian_folder: string;
+        };
         /** ProviderModels */
         ProviderModels: {
             /** Label */
@@ -9423,7 +9801,7 @@ export interface components {
              */
             obsidian: boolean;
             /** Parts */
-            parts: ("properties" | "participants" | "summary" | "decisions" | "action_items" | "open_questions" | "agenda" | "resources" | "bookmarks" | "notes" | "other_notes" | "transcript")[];
+            parts: ("properties" | "participants" | "summary" | "decisions" | "action_items" | "open_questions" | "screens" | "agenda" | "resources" | "bookmarks" | "keyframes" | "video" | "notes" | "other_notes" | "transcript")[];
             /** Path */
             path: string;
             /** Session Ids */
@@ -9438,7 +9816,7 @@ export interface components {
              */
             obsidian: boolean;
             /** Parts */
-            parts: ("properties" | "participants" | "summary" | "decisions" | "action_items" | "open_questions" | "agenda" | "resources" | "bookmarks" | "notes" | "other_notes" | "transcript")[];
+            parts: ("properties" | "participants" | "summary" | "decisions" | "action_items" | "open_questions" | "screens" | "agenda" | "resources" | "bookmarks" | "keyframes" | "video" | "notes" | "other_notes" | "transcript")[];
             /** Path */
             path: string;
             transcript?: components["schemas"]["TranscriptOptions"];
@@ -9694,6 +10072,11 @@ export interface components {
             owner_id: string;
             /** Participants */
             participants: string[];
+            /**
+             * Project Id
+             * @default
+             */
+            project_id: string;
             /** Recordings */
             recordings: components["schemas"]["Recording"][];
             /**
@@ -9828,6 +10211,11 @@ export interface components {
             owner_id: string;
             /** Participant Count */
             participant_count: number;
+            /**
+             * Project Id
+             * @default
+             */
+            project_id: string;
             /**
              * Shared From
              * @default
@@ -9970,6 +10358,14 @@ export interface components {
             echo_similarity?: number | null;
             /** Embedding Model */
             embedding_model?: string | null;
+            /** Gdrive Client Id */
+            gdrive_client_id?: string | null;
+            /** Gdrive Client Secret */
+            gdrive_client_secret?: string | null;
+            /** Gdrive Root */
+            gdrive_root?: string | null;
+            /** Gdrive Viewers */
+            gdrive_viewers?: string | null;
             /** Github Labels */
             github_labels?: string | null;
             /** Github Repo */
@@ -10124,6 +10520,8 @@ export interface components {
             phone_url?: string | null;
             /** Phonon Command */
             phonon_command?: string | null;
+            /** Projects */
+            projects?: components["schemas"]["Project"][] | null;
             /** Publish Default Expiry Days */
             publish_default_expiry_days?: number | null;
             /** Publish Host */
@@ -10333,6 +10731,14 @@ export interface components {
             encrypt_at_rest: boolean;
             /** Encryption Check */
             encryption_check: string;
+            /** Gdrive Client Id */
+            gdrive_client_id: string;
+            /** Gdrive Client Secret */
+            gdrive_client_secret: string;
+            /** Gdrive Root */
+            gdrive_root: string;
+            /** Gdrive Viewers */
+            gdrive_viewers: string;
             /** Github Labels */
             github_labels: string;
             /** Github Repo */
@@ -10496,6 +10902,8 @@ export interface components {
             phone_url: string;
             /** Phonon Command */
             phonon_command: string;
+            /** Projects */
+            projects: components["schemas"]["Project"][];
             /** Publish Default Expiry Days */
             publish_default_expiry_days: number;
             /** Publish Host */
@@ -15225,6 +15633,66 @@ export interface operations {
             };
         };
     };
+    drive_disconnect_api_gdrive_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    drive_connect_api_gdrive_connect_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DriveConnect"];
+                };
+            };
+        };
+    };
+    drive_status_api_gdrive_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DriveStatus"];
+                };
+            };
+        };
+    };
     add_api_glossary_corrections_post: {
         parameters: {
             query?: never;
@@ -16413,6 +16881,156 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PersonDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_projects_api_projects_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectInfo"][];
+                };
+            };
+        };
+    };
+    create_project_api_projects_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProjectInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Project"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_project_api_projects__project_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_project_api_projects__project_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProjectInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Project"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_project_api_projects__project_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
@@ -17980,6 +18598,76 @@ export interface operations {
             };
         };
     };
+    export_markdown_zip_api_sessions__session_id__export_markdown_zip_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MarkdownExportRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/zip": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_markdown_zip_api_sessions__session_id__export_markdown_zip_save_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveMarkdownRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     export_to_obsidian_api_sessions__session_id__export_obsidian_post: {
         parameters: {
             query?: never;
@@ -18275,6 +18963,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SendResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    drive_plan_api_sessions__session_id__gdrive_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DrivePlan"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    drive_upload_api_sessions__session_id__gdrive_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DriveUpload"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DriveJob"];
                 };
             };
             /** @description Validation Error */
@@ -19268,6 +20022,41 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_session_project_api_sessions__session_id__project_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProjectChoice"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Session"];
+                };
             };
             /** @description Validation Error */
             422: {

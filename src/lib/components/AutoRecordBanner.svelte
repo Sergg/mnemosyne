@@ -2,6 +2,7 @@
 	import { acceptAutoRecordOffer, keepRecordingThroughSilence, stopAndTranscribe } from '$lib/app/controller.svelte.js';
 	import { audioState } from '$lib/stores/audio.svelte.js';
 	import { autoRecordState } from '$lib/stores/autorecord.svelte.js';
+	import { videoState } from '$lib/stores/video.svelte.js';
 
 	const stopsAt = $derived(
 		audioState.silenceStopAt === null
@@ -26,7 +27,12 @@
 	<div class="flex items-center justify-between gap-3 border-b border-red-900 bg-red-950/40 px-4 py-2 text-sm flex-shrink-0" role="alert">
 		<span class="text-red-100"><span class="font-medium">{autoRecordState.offer}</span> is using the microphone. Record this meeting?</span>
 		<div class="flex items-center gap-2">
-			<button onclick={acceptAutoRecordOffer} class="px-3 py-1 rounded bg-red-600 hover:bg-red-700 text-white text-xs font-medium">Record</button>
+			{#if videoState.possible && videoState.choice === 'off' && !audioState.inBrowser}
+				<button onclick={() => acceptAutoRecordOffer(true)} class="px-3 py-1 rounded bg-red-600 hover:bg-red-700 text-white text-xs font-medium">Record with screen</button>
+				<button onclick={() => acceptAutoRecordOffer()} class="px-3 py-1 rounded border border-red-700 text-red-100 hover:bg-red-900/60 text-xs">Audio only</button>
+			{:else}
+				<button onclick={() => acceptAutoRecordOffer()} class="px-3 py-1 rounded bg-red-600 hover:bg-red-700 text-white text-xs font-medium">Record</button>
+			{/if}
 			<button onclick={() => (autoRecordState.offer = null)} class="text-xs text-red-300 hover:text-red-100">Not now</button>
 		</div>
 	</div>

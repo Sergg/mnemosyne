@@ -129,6 +129,12 @@ def summary_instructions(settings: Settings, session: Session) -> str:
 
 
 def obsidian_folder(settings: Settings, session: Session) -> str:
+    """The meeting note's folder: its project's, else its type's, else obsidian_subfolder."""
+    from . import projects
+
+    project = projects.of_session(settings, session)
+    if project is not None:
+        return projects.folder(settings, project)
     kind = session_type(settings, session)
     return (kind.obsidian_folder if kind else "") or settings.obsidian_subfolder
 

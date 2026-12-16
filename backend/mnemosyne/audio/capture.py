@@ -338,8 +338,10 @@ async def stop_capture(session: RecordingSession) -> None:
     Idempotent."""
     from .video import stop_all
 
-    await asyncio.gather(*(_terminate(rec) for rec in session.processes), stop_all(session))
+    # Before the recorders go: the level watcher would take their exit for a failed capture
+    # while the video (slower to stop) is still being finished.
     session.is_recording = False
+    await asyncio.gather(*(_terminate(rec) for rec in session.processes), stop_all(session))
 
 
 async def stop_recording(session: RecordingSession) -> list[Path | None]:

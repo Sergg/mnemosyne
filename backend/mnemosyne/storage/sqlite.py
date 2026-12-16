@@ -71,7 +71,8 @@ _GUEST_ROOM_ADDED = (
 PUSHED_SEQ_PREFIX = "share_pushed_seq:"
 REFUSED_NOTES_PREFIX = "share_notes_refused:"  # ... and why the owner refused them
 
-LOCAL_FIELDS = frozenset({"status", "audio_file", "series"})  # series: not synced yet
+LOCAL_FIELDS = frozenset({"status", "audio_file", "series", "project_id"})  # not synced yet
+# project_id: projects are this computer's settings (services/projects.py), not synced.
 
 # The search index follows its tables by rowid: an index row has the rowid of the row it
 # indexes, so removing one is a lookup. (Matching on session_id and idx, UNINDEXED columns,
@@ -934,6 +935,12 @@ class SessionRepository(VoiceRows):
         # The calendar series a meeting was recorded during (Session.series; meeting types).
         if "series" not in cols:
             self._conn.execute("ALTER TABLE sessions ADD COLUMN series TEXT NOT NULL DEFAULT ''")
+        # Its project (settings.projects, by id; services/projects.py): "" = none yet, "none" =
+        # chosen none. Local like series: not synced, not in records.
+        if "project_id" not in cols:
+            self._conn.execute(
+                "ALTER TABLE sessions ADD COLUMN project_id TEXT NOT NULL DEFAULT ''"
+            )
         # Library sync. origin: the machine that recorded the meeting ('' = this one);
         # sync_vv: version vector {device id: revision}; sync_seq: position in this machine's
         # change log (meta 'sync_seq' is the counter). Meetings that exist when the columns
@@ -1390,6 +1397,7 @@ class SessionRepository(VoiceRows):
         SELECT s.id, s.name, s.status, s.created_at, s.updated_at, s.participants, s.local_only,
                length(s.summary) > 0 AS has_summary,
                s.audio_file IS NOT NULL AS has_audio, s.owner_id, s.origin, s.shared_from,
+               s.project_id,
                EXISTS(SELECT 1 FROM segments g WHERE g.session_id = s.id) AS has_transcript
         FROM sessions s {where} ORDER BY s.created_at DESC
         """
@@ -1415,6 +1423,7 @@ class SessionRepository(VoiceRows):
                 owner_id=r["owner_id"],
                 origin=r["origin"],
                 shared_from=r["shared_from"],
+                project_id=r["project_id"],
             )
             for r in rows
         ]
@@ -1484,6 +1493,7 @@ class SessionRepository(VoiceRows):
             agenda=[AgendaItem.model_validate(a) for a in json.loads(row["agenda"] or "[]")],
             meeting_type=row["meeting_type"],
             series=row["series"],
+            project_id=row["project_id"],
             owner_id=row["owner_id"],
             legal_hold=row["legal_hold"],
             origin=row["origin"],
@@ -1629,6 +1639,7 @@ class SessionRepository(VoiceRows):
             "agenda",
             "meeting_type",
             "series",
+            "project_id",
         }
         bad = set(fields) - allowed
         if bad:
@@ -2533,6 +2544,15 @@ class SessionRepository(VoiceRows):
                     datetime.now().isoformat(),
                 ),
             )
+
+    def clear_project(self, project_id: str) -> int:
+        """A deleted project's meetings have none (Session.project_id is local: no sync touch).
+        Every meeting, whoever may read it: the project is gone for all of them."""
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "UPDATE sessions SET project_id='' WHERE project_id=?", (project_id,)
+            )
+        return cur.rowcount
 
     def delete_vault_note(self, session_id: str) -> None:
         with self._lock, self._conn:

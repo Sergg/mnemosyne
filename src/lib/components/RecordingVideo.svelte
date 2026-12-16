@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { stopVideoOnly, switchVideoSource, takeKeyframe } from '$lib/app/controller.svelte.js';
+	import { startVideoInRecording, stopVideoOnly, switchVideoSource, takeKeyframe } from '$lib/app/controller.svelte.js';
 	import { openLink } from '$lib/app/externalLink.js';
 	import { audioState } from '$lib/stores/audio.svelte.js';
 	import { MAC_SCREEN_SETTINGS, videoState } from '$lib/stores/video.svelte.js';
@@ -13,6 +13,10 @@
 			: null
 	);
 	const shown = $derived(!!vs);
+	// A recording without video (started with audio only): offer to record the screen too.
+	const canStart = $derived(
+		audioState.isRecording && !audioState.satellite && !audioState.inBrowser && videoState.possible && !vs
+	);
 	const name = $derived(vs ? vs.label || kindLabel(vs.kind) || 'Screen' : '');
 
 	let open = $state(false);
@@ -32,6 +36,16 @@
 		if (open && e.key === 'Escape') open = false;
 	}}
 />
+
+{#if canStart}
+	<button
+		type="button"
+		disabled={videoState.busy}
+		onclick={() => void startVideoInRecording()}
+		title="Record the screen too; the system asks which. The audio goes on."
+		class="rounded border border-gray-700 px-2 py-0.5 text-xs text-gray-300 hover:bg-gray-800 disabled:opacity-50"
+	>{videoState.busy ? 'Choosing…' : '+ Screen'}</button>
+{/if}
 
 {#if shown && vs}
 	<span class="relative flex items-center" bind:this={root}>

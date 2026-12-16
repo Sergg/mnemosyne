@@ -885,6 +885,21 @@ A video FILE of the call goes beside the audio (`PUT /api/sessions/{id}/video/at
 services/video_attach.py: placed by its sound only when the correlation peak stands out, else 0; segment kind `file`;
 imports keep their picture this way and their recording becomes `.audio.mka`). Not done: `local` vision, browser recorder, satellite video.
 
+Google Drive (unreleased, services/gdrive.py, api/routes/gdrive.py, API in api-reference.md "Google Drive"): the Export tab's
+"Send to Google Drive" (DriveUpload.svelte) puts a meeting's video (with its sound), audio and transcript in `<gdrive_root>/<client>/`
+and gives `gdrive_viewers` read access to the client folder once (no e-mail). Sign-in: an OAuth "Desktop app" client the person makes
+(`gdrive_client_id`/`_secret`, Settings > Notes, GoogleDriveSettings.svelte), PKCE, the browser comes back to `/api/gdrive/callback`
+(LOCAL_PATHS); the GNOME Online Accounts token has no Drive scope, so it is not used. Tests: tests/test_gdrive.py (a fake Google, never
+the network).
+
+Projects (unreleased, services/projects.py, api/routes/projects.py, API in api-reference.md "Projects"): a top tab
+(ProjectsPanel.svelte) and a picker in the meeting header (ProjectPicker.svelte); `settings.projects` (personal, ids
+from `new_id`), `sessions.project_id` (LOCAL_FIELDS: not synced, not in records, like `series`). Recognition reuses
+`match_type` (SessionService `_projected` after `_typed`, never in team mode or for `shared_from`). The project's
+folder wins over the meeting type's (`meeting_types.obsidian_folder`); `note_path` calls `follow_note`, which moves a
+note of ours (same file name, with its `vault_notes` record) when its folder changed. The project note is rewritten
+after each export of one of its meetings. gdrive `client_name` takes the project's folder first.
+
 Candidates next: offline installer (pre-seeded uv cache). Flathub is on hold (Corey, 2026-09-29).
 
 Frontend package manager: pnpm is pinned via `packageManager` (corepack). If `pnpm` complains

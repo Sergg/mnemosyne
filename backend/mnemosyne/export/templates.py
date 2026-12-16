@@ -6,6 +6,7 @@ import re
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from urllib.parse import quote
 
 from ..models.session import ActionItem, ClientFact, NotesItem, SummaryData, SummarySection
 from ..services.notes_chips import obsidian_notes, task_line_parts
@@ -28,9 +29,12 @@ PARTS = (
     "decisions",
     "action_items",
     "open_questions",
+    "screens",
     "agenda",
     "resources",
     "bookmarks",
+    "keyframes",
+    "video",
     "notes",
     "other_notes",
     "transcript",
@@ -132,14 +136,26 @@ def _clock(seconds: float) -> str:
     return f"{seconds // 60:02d}:{seconds % 60:02d}"
 
 
-def keyframe_lines(frames: list[KeyframeLine]) -> list[str]:
+def wiki_embed(file: str) -> str:
+    """An Obsidian embed of a file in the vault."""
+    return f"![[{file}]]"
+
+
+def attachment_embed(file: str) -> str:
+    """A plain markdown image of a file in `attachments/` beside the note (a download's zip)."""
+    return f"![](attachments/{quote(file)})"
+
+
+def keyframe_lines(
+    frames: list[KeyframeLine], embed: Callable[[str], str] = wiki_embed
+) -> list[str]:
     """The "## Key frames" section's body: per frame a `### [mm:ss] note` heading, the image,
     its description and the text read off the screen in a folded callout."""
     lines: list[str] = []
     for f in frames:
         lines.append(f"### [{_clock(f.at)}] {f.note.strip() or 'Key frame'}\n")
         if f.file:
-            lines += [f"![[{f.file}]]", ""]
+            lines += [embed(f.file), ""]
         if f.description and f.description.strip():
             lines += [f.description.strip(), ""]
         if f.ocr_text and f.ocr_text.strip():
@@ -236,6 +252,8 @@ def render_meeting_note(
     keyframes: list[KeyframeLine] | None = None,  # the "## Key frames" section (Obsidian)
     keyframe_file: Callable[[str], str | None] | None = None,  # key frame id -> its copy
     videos: list[tuple[str, str]] | None = None,  # (file in attachments/, caption): "## Video"
+    embed: Callable[[str], str] = wiki_embed,  # how a key frame or video file is shown
+    project: str = "",  # the meeting's project (services/projects.py): `project: "[[Name]]"`
 ) -> str:
     """Render a complete Obsidian-compatible note with YAML frontmatter.
 
@@ -310,6 +328,8 @@ def render_meeting_note(
         people = [p for p in participants if not _is_label(p)]
         if people:
             fm.append("people: [" + ", ".join(_yaml_str(f"[[{p}]]") for p in people) + "]")
+    if project:
+        fm.append(f"project: {_yaml_str(f'[[{project}]]')}")
     if attendees:
         fm.append("attendees: [" + ", ".join(_yaml_str(person(a)) for a in attendees) + "]")
     if summary_data and summary_data.topics:
@@ -395,13 +415,13 @@ def render_meeting_note(
                 sections.append(f"## {_section_heading(sec.title)}\n")
                 sections.extend(body)
                 sections.append("")
-        if summary_data.screens and "summary" in wanted:
+        if summary_data.screens and "screens" in wanted:
             sections.append("## Screens\n")
             for screen in summary_data.screens:
                 file = keyframe_file(screen.keyframe_id) if keyframe_file else None
                 sections.append(f"### {screen.title.strip() or 'Screen'}\n")
                 if file:
-                    sections += [f"![[{file}]]", ""]
+                    sections += [embed(file), ""]
                 if screen.takeaway.strip():
                     sections += [screen.takeaway.strip(), ""]
         if summary_data.chapters and "summary" in wanted:
@@ -434,14 +454,14 @@ def render_meeting_note(
             sections.append(line)
         sections.append("")
 
-    if keyframes:
+    if keyframes and "keyframes" in wanted:
         sections.append("## Key frames\n")
-        sections.extend(keyframe_lines(keyframes))
+        sections.extend(keyframe_lines(keyframes, embed))
 
-    if videos:
+    if videos and "video" in wanted:
         sections.append("## Video\n")
-        for file, caption in videos:
-            sections += [f"![[{file}]]", caption, ""]
+        for file, caption in videos:  # file "": the video itself is not in this export
+            sections += [embed(file), caption, ""] if file else [f"- {caption}", ""]
 
     if notes and "notes" in wanted:
         sections.append("## Notes\n")

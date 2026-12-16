@@ -27,6 +27,7 @@ from .routes.digests import router as digests_router
 from .routes.encryption import router as encryption_router
 from .routes.export import router as export_router
 from .routes.external_notes import router as external_notes_router
+from .routes.gdrive import router as gdrive_router
 from .routes.glossary import router as glossary_router
 from .routes.guest_notes import router as guest_notes_router
 from .routes.handoff import router as handoff_router
@@ -45,6 +46,7 @@ from .routes.organizations import router as organizations_router
 from .routes.pairing import router as pairing_router
 from .routes.peer_shares import router as peer_shares_router
 from .routes.people import router as people_router
+from .routes.projects import router as projects_router
 from .routes.publishing import router as publishing_router
 from .routes.record import router as record_router
 from .routes.records import router as records_router
@@ -131,6 +133,8 @@ def create_app(settings: Settings | None = None, keystore=None) -> FastAPI:
     app.include_router(bookmarks_router)
     app.include_router(keyframes_router)
     app.include_router(video_router)
+    app.include_router(gdrive_router)
+    app.include_router(projects_router)
     app.include_router(video_session_router)
     app.include_router(comments_router)
     app.include_router(live_flags_router)

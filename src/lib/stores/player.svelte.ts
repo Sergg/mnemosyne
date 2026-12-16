@@ -26,6 +26,33 @@ class PlayerState {
     return this.offset + this.currentTime;
   }
 
+  /** The position on the meeting's timeline read from the element now, between timeupdates
+   * (those come about four times a second): for keeping the video in step, a frame's time. */
+  exactMeetingTime(): number {
+    const t = this.el && !this.el.seeking ? this.el.currentTime : this.currentTime;
+    return this.offset + (Number.isFinite(t) ? t : this.currentTime);
+  }
+
+  /** Whether the element is playing now (not paused, not waiting for data). */
+  get running(): boolean {
+    return !!this.el && !this.el.paused && !this.el.seeking && this.el.readyState >= 3;
+  }
+
+  setRate(rate: number) {
+    if (this.el) this.el.playbackRate = rate;
+    this.rate = rate;
+  }
+
+  /** The element's duration, or how far it can seek when it does not know it (an Ogg file
+   * still loading reports Infinity, which made the seek bar useless). */
+  measure() {
+    const el = this.el;
+    if (!el) return;
+    let d = el.duration;
+    if (!Number.isFinite(d) && el.seekable.length) d = el.seekable.end(el.seekable.length - 1);
+    if (Number.isFinite(d) && d > 0) this.duration = d;
+  }
+
   /** Seek to a time on the meeting's timeline. */
   seekMeeting(t: number, play = true) {
     this.seek(Math.max(0, t - this.offset), play);

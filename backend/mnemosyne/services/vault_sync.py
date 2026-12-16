@@ -153,9 +153,15 @@ def note_path(ctx: AppContext, session: Session, vault_path: str) -> Path:
     """Where export_session writes the meeting's note."""
     from ..export.obsidian import note_stem
     from .meeting_types import obsidian_folder
+    from .projects import follow_note
 
-    folder = obsidian_folder(ctx.settings, session)
-    return Path(vault_path).expanduser() / folder / f"{note_stem(session)}.md"
+    vault = Path(vault_path).expanduser()
+    path = vault / obsidian_folder(ctx.settings, session) / f"{note_stem(session)}.md"
+    try:
+        follow_note(ctx, session, path, vault)  # its project changed: the note moves along
+    except Exception:
+        logger.warning("Could not move the note of %s", session.id, exc_info=True)
+    return path
 
 
 def _forms(text: str, item: ActionItem):

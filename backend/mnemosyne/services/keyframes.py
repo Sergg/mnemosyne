@@ -115,7 +115,9 @@ def segment_at(session: Session, at: float) -> VideoSegment | None:
 
 
 def extract_frame(app: AppContext, seg: VideoSegment, seconds: float) -> bytes:
-    """One frame of a saved segment, `seconds` into it, as a WebP (long side at most 2560)."""
+    """One frame of a saved segment, `seconds` into it, as a lossless WebP (long side at most
+    2560): the frame exactly as the video has it."""
+    from ..screen.media import webp_args
     from ..storage.crypto import plaintext
 
     if not seg.path or not Path(seg.path).is_file():
@@ -140,10 +142,7 @@ def extract_frame(app: AppContext, seg: VideoSegment, seconds: float) -> bytes:
                 "1",
                 "-vf",
                 "scale='min(2560,iw)':-2",
-                "-c:v",
-                "libwebp",
-                "-quality",
-                "90",
+                *webp_args(100),
                 str(out),
             ],
             capture_output=True,

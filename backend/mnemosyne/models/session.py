@@ -405,6 +405,9 @@ class Session(ApiModel):
     # The calendar series it was recorded during (the event uid without its "@start"); "" = none.
     # Recognizes meeting types and finds the previous meeting of the series.
     series: str = ""
+    # Its project (settings.projects, by id; services/projects.py); "" = none yet, "none" =
+    # chosen none. Local to this computer: not synced, not in records.
+    project_id: str = ""
     # On a team server, the person whose meeting it is (services/users.py); "" = nobody's.
     owner_id: str = ""
     # Why the meeting is on legal hold ("" = not held): it and its audio cannot be deleted.
@@ -448,3 +451,4 @@ class SessionSummary(ApiModel):
     owner_id: str = ""
     origin: str = ""  # see Session.origin
     shared_from: str = ""  # see Session.shared_from
+    project_id: str = ""  # see Session.project_id

@@ -15,6 +15,7 @@
 	import { importAudio } from '$lib/api/backend.js';
 	import { toastState } from '$lib/stores/toast.svelte.js';
 	import { transcriptState } from '$lib/stores/transcript.svelte.js';
+	import { projectColor, projectsState } from '$lib/stores/projects.svelte.js';
 
 	const statusBadge: Record<string, string> = {
 		created: 'bg-gray-700 text-gray-300',
@@ -100,7 +101,18 @@
 	}
 
 	// Shared with me by other people sit in a group of their own at the bottom.
-	const ownSessions = $derived(sessionState.sessions.filter((x) => !x.shared_from));
+	// The project filter (Projects → "Filter library", or the menu here).
+	const withProjects = $derived(connectionState.ownsPersonal && !connectionState.inTeam);
+	$effect(() => {
+		if (withProjects) void projectsState.load();
+	});
+	const inFilter = (x: SessionSummary) => {
+		const f = withProjects ? projectsState.filter : '';
+		if (!f) return true;
+		const id = x.project_id && x.project_id !== 'none' ? x.project_id : '';
+		return f === 'none' ? !id : id === f;
+	};
+	const ownSessions = $derived(sessionState.sessions.filter((x) => !x.shared_from && inFilter(x)));
 	const sharedSessions = $derived(sessionState.sessions.filter((x) => !!x.shared_from));
 	$effect(() => {
 		if (sharedSessions.length && !contactsState.loaded) void contactsState.load();
@@ -120,7 +132,7 @@
 				: 'hover:bg-gray-800/50'}"
 		>
 			<div class="flex items-center justify-between">
-				<span class="text-sm font-medium text-gray-200 truncate">{#if session.local_only}<span title="Local only" class="mr-1">🔒</span>{/if}{session.name}</span>
+				<span class="text-sm font-medium text-gray-200 truncate">{#if session.local_only}<span title="Local only" class="mr-1">🔒</span>{/if}{#if withProjects && projectsState.byId(session.project_id)}{@const pr = projectsState.byId(session.project_id)!}<span class="mr-1.5 inline-block h-2 w-2 rounded-full align-middle" style:background-color={projectColor(pr)} title="Project: {pr.name}"></span>{/if}{session.name}</span>
 				{#if canChange(session)}<button
 					onclick={(e) => handleDelete(e, session)}
 					onkeydown={(e) => e.stopPropagation()}
@@ -191,6 +203,20 @@
 		/>
 	</div>
 
+	{#if withProjects && projectsState.list.length}
+		<select
+			bind:value={projectsState.filter}
+			aria-label="Show the meetings of a project"
+			class="w-full bg-gray-900 border border-gray-800 rounded px-2 py-1 text-xs {projectsState.filter ? 'text-gray-200' : 'text-gray-500'}"
+		>
+			<option value="">All projects</option>
+			{#each projectsState.list.filter((i) => !i.project.archived || i.project.id === projectsState.filter) as i (i.project.id)}
+				<option value={i.project.id}>{i.project.name} ({i.meetings})</option>
+			{/each}
+			<option value="none">Without a project</option>
+		</select>
+	{/if}
+
 	{#if sessionState.loading}
 		<p class="text-gray-500 text-sm px-2">Loading...</p>
 	{/if}
@@ -208,6 +234,11 @@
 
 		{#if sessionState.sessions.length === 0 && !sessionState.loading}
 			<p class="text-gray-500 text-sm text-center py-4">No meetings yet</p>
+		{/if}
+		{#if sessionState.sessions.length && !ownSessions.length && projectsState.filter && withProjects}
+			<p class="text-gray-500 text-xs text-center py-4">
+				No meetings here. <button onclick={() => (projectsState.filter = '')} class="text-blue-400 hover:text-blue-300">Show all</button>
+			</p>
 		{/if}
 		<MovingToTeam />
 	</div>

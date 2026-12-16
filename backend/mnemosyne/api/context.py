@@ -168,6 +168,7 @@ class AppContext:
 
         self.sessions.type_context = lambda session: meeting_types.match_context(self, session)
         self.sessions.on_typed = lambda sid: meeting_types.apply_playbook(self, sid)
+        self.sessions.project_finder = self._find_project
         self.sessions.is_recording = lambda sid: sid in self.active_recordings
         self.repo.on_new_session = self._new_session
         self.repo.after_summary = self._summary_changed
@@ -310,6 +311,14 @@ class AppContext:
                     self.person_calendars[url] = CalendarService(url)
                 return self.person_calendars[url]
         return self.calendar
+
+    def _find_project(self, session):
+        """The project a meeting without one is recognized as (services/projects.py), or None."""
+        from ..services import projects
+
+        if not projects.wants_recognition(self.settings, session):
+            return None
+        return projects.recognize(self.settings, session, projects.context(self, session))
 
     def _new_session(self, session_id: str, owner_id: str) -> None:
         """A meeting was just created: share it when its owner always shares. Never raises."""

@@ -27,6 +27,7 @@
 	import { publishingState } from '$lib/stores/publishing.svelte.js';
 	import { teamState } from '$lib/stores/team.svelte.js';
 	import MeetingTypePicker from './MeetingTypePicker.svelte';
+	import ProjectPicker from './ProjectPicker.svelte';
 	import MeetingBrief from './MeetingBrief.svelte';
 	import DeviceSelector from './DeviceSelector.svelte';
 	import BrowserSources from './BrowserSources.svelte';
@@ -36,6 +37,7 @@
 	import NotesEditor from './NotesEditor.svelte';
 	import ObsidianExport from './ObsidianExport.svelte';
 	import MarkdownDownload from './MarkdownDownload.svelte';
+	import DriveUpload from './DriveUpload.svelte';
 	import SummaryView from './SummaryView.svelte';
 	import TranscriptView from './TranscriptView.svelte';
 
@@ -240,6 +242,7 @@
 			{/if}
 			<ShareButton />
 			{#if mine}
+				<ProjectPicker />
 				<MeetingTypePicker />
 				<MeetingActions />
 			{/if}
@@ -432,6 +435,7 @@
 						Export several meetings…
 					</button>
 				</div>
+				<DriveUpload />
 				<h3 class="mb-3 text-sm font-medium text-gray-300">Obsidian vault</h3>
 				<ObsidianExport />
 			{/if}

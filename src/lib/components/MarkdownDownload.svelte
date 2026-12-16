@@ -1,6 +1,13 @@
 <script lang="ts">
 	import { copyRich, copyText } from '$lib/app/clipboard.js';
-	import { exportMarkdownParts, exportSubtitles, saveMarkdownParts, saveSubtitles } from '$lib/api/backend.js';
+	import {
+		exportMarkdownParts,
+		exportMarkdownZip,
+		exportSubtitles,
+		saveMarkdownParts,
+		saveMarkdownZip,
+		saveSubtitles
+	} from '$lib/api/backend.js';
 	import { connectionState } from '$lib/stores/connection.svelte.js';
 	import { exportChoice } from '$lib/stores/exportChoice.svelte.js';
 	import { sessionState } from '$lib/stores/session.svelte.js';
@@ -15,6 +22,9 @@
 		decisions: (s) => !!s.summary_data?.decisions.length,
 		action_items: (s) => !!s.summary_data?.action_items.length || s.notes_items.length > 0,
 		open_questions: (s) => !!s.summary_data?.open_questions.length,
+		screens: (s) => !!s.summary_data?.screens?.length,
+		keyframes: (s) => (s.keyframes ?? []).some((k) => k.origin !== 'suggested'),
+		video: (s) => (s.video_segments ?? []).length > 0,
 		agenda: (s) => s.agenda.length > 0,
 		resources: (s) => s.assets.length > 0,
 		bookmarks: (s) => s.bookmarks.length > 0,
@@ -34,6 +44,8 @@
 	const has = (key: MarkdownPart) => !!session && HAS[key](session);
 	const parts = $derived(session ? exportChoice.parts(has) : []);
 	const chapters = $derived(session?.summary_data?.chapters ?? []);
+	// Pictures or video chosen: the download is a zip, the note plus its attachments/ folder.
+	const withFiles = $derived(parts.some((p) => p === 'keyframes' || p === 'video' || p === 'screens'));
 
 	$effect(() => {
 		void session?.id; // another meeting: the whole transcript again
@@ -82,6 +94,10 @@
 		busy = true;
 		try {
 			const { isTauri } = await import('@tauri-apps/api/core');
+			if (withFiles) {
+				await downloadZip(isTauri() && connectionState.isLocal);
+				return;
+			}
 			if (isTauri() && connectionState.isLocal) {
 				const { save } = await import('@tauri-apps/plugin-dialog');
 				const name = (await make()).filename;
@@ -104,6 +120,30 @@
 		} finally {
 			busy = false;
 		}
+	}
+
+	/** The note with its key frames and videos: saved where the dialog says (the desktop on this
+	 * computer) or downloaded. */
+	async function downloadZip(desktop: boolean) {
+		if (!session) return;
+		if (desktop) {
+			const { save } = await import('@tauri-apps/plugin-dialog');
+			const name = (await make()).filename.replace(/\.md$/, '.zip');
+			const path = await save({ defaultPath: name, filters: [{ name: 'Zip', extensions: ['zip'] }] });
+			if (!path) return;
+			toastState.info(parts.includes('video') ? 'Putting the zip together (video takes a while)…' : 'Putting the zip together…');
+			await saveMarkdownZip(session.id, { ...request(), path });
+			toastState.success(`Saved ${path}`);
+			return;
+		}
+		const { blob, filename } = await exportMarkdownZip(session.id, request());
+		const a = document.createElement('a');
+		a.href = URL.createObjectURL(blob);
+		a.download = filename;
+		document.body.appendChild(a);
+		a.click();
+		a.remove();
+		setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
 	}
 
 	async function copy(rich = false) {
@@ -209,7 +249,7 @@
 				disabled={busy || !parts.length}
 				class="px-4 py-1.5 text-sm rounded bg-indigo-600 hover:bg-indigo-700 disabled:bg-gray-700 disabled:text-gray-500 text-white font-medium transition-colors"
 			>
-				Download .md
+				{withFiles ? 'Download .zip' : 'Download .md'}
 			</button>
 			<button
 				onclick={() => copy()}
@@ -234,6 +274,7 @@
 				{preview ? 'Hide preview' : 'Preview'}
 			</button>
 			{#if !parts.length}<span class="text-xs text-gray-500">Choose at least one part</span>{/if}
+			{#if withFiles}<span class="text-xs text-gray-500">With the screenshots{parts.includes('video') ? ' and video' : ''} in attachments/; Copy gives the text only</span>{/if}
 		</div>
 		{#if session.transcript.length}
 			<div class="flex flex-wrap items-center gap-2 text-xs text-gray-400" aria-label="Subtitles">

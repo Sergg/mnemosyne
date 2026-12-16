@@ -641,6 +641,19 @@ export async function switchVideoSource(kind?: Parameters<typeof videoState.swit
   }
 }
 
+/** Record the screen too, in a recording started with audio only (the system asks which). */
+export async function startVideoInRecording() {
+  const sid = audioState.activeSessionId;
+  if (!sid) return;
+  try {
+    await videoState.loadDoctor();
+    const state = await videoState.startIn(sid);
+    if (state) announceVideo(state, true);
+  } catch (e) {
+    toastState.error(e instanceof Error ? e.message.replace(/^\d+: /, '') : 'Could not record the screen');
+  }
+}
+
 export async function stopVideoOnly() {
   try {
     await videoState.stop();
@@ -756,9 +769,15 @@ export async function loadAutoRecordSettings() {
   }
 }
 
-async function autoStart(started: { by: 'app' | 'calendar'; app?: string; uid?: string; end?: string }, why: string) {
+/** `byHand`: the person clicked Record on the offer, so the recording takes the video choice made
+ * by hand (and may open the system's dialog), not the automatic default. */
+async function autoStart(
+  started: { by: 'app' | 'calendar'; app?: string; uid?: string; end?: string },
+  why: string,
+  byHand = false
+) {
   if (audioState.isRecording) return;
-  await startRecording(true, undefined, true);
+  await startRecording(true, undefined, !byHand);
   if (audioState.isRecording) {
     autoRecordState.started = started;
     appGoneAt = null;
@@ -795,10 +814,14 @@ function onMeetingApp(status: 'started' | 'stopped', app: string) {
   }
 }
 
-export function acceptAutoRecordOffer() {
+/** The offer's Record button. `screen`: also record the screen (the system asks which, unless a
+ * source is remembered); otherwise the video choice on the Recording tab applies. */
+export function acceptAutoRecordOffer(screen = false) {
   const app = autoRecordState.offer;
   autoRecordState.offer = null;
-  if (app) autoStart({ by: 'app', app }, `${app} is using the microphone`);
+  if (!app) return;
+  if (screen && videoState.choice === 'off') videoState.choose(videoState.can('monitor') ? 'monitor' : 'window');
+  void autoStart({ by: 'app', app }, `${app} is using the microphone`, true);
 }
 
 function autoRecordTick() {
