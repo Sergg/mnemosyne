@@ -125,7 +125,7 @@
 	}}
 />
 
-<span class="relative" bind:this={menuRoot}>
+<span class="relative inline-flex items-center" bind:this={menuRoot}>
 	<button
 		onclick={() => (open = !open)}
 		disabled={busy || recordingHere}

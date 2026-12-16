@@ -54,7 +54,7 @@
 	}}
 />
 
-<span class="relative" bind:this={root}>
+<span class="relative inline-flex items-center" bind:this={root}>
 	{#if any}
 		<button
 			onclick={toggle}
