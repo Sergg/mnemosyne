@@ -1,12 +1,16 @@
 //! `mnemosyne-capture doctor`: what this binary can do on this machine, as JSON for the
 //! diagnostics. On macOS it adds the macOS version, the microphone permission
 //! (`mic_authorization`), the default input and output devices with their rates and
-//! `taps_supported` and `voice_processing` (the voice-processing unit exists).
+//! `taps_supported` and `voice_processing` (the voice-processing unit exists). On Windows:
+//! `windows_version` / `_build` / `_display_version` / `_product`, `process_loopback` (it
+//! opened just now) with `process_loopback_error` and `process_loopback_expected` (by build),
+//! `taps_supported` (= `process_loopback`), `mic_authorization` and the raw `mic_consent`
+//! switches, `default_input` / `default_output` with their mix formats (windows/mod.rs).
 
 use serde_json::{json, Value};
 
 pub fn report() -> Value {
-    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    #[cfg_attr(not(any(target_os = "macos", windows)), allow(unused_mut))]
     let mut report = json!({
         "version": env!("CARGO_PKG_VERSION"),
         "os": std::env::consts::OS,
@@ -21,6 +25,10 @@ pub fn report() -> Value {
     #[cfg(target_os = "macos")]
     if let Value::Object(map) = &mut report {
         crate::macos::doctor_fields(map);
+    }
+    #[cfg(windows)]
+    if let Value::Object(map) = &mut report {
+        crate::windows::doctor_fields(map);
     }
     report
 }

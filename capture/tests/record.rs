@@ -132,7 +132,48 @@ fn sigterm_fixes_the_sizes_and_exits_zero() {
     }
 }
 
-#[cfg(unix)]
+/// Windows: the backend's clean stop (backend/mnemosyne/procs.py `request_stop`) sets the
+/// named event `Local\mnemosyne-stop-<pid>` the sidecar created.
+#[cfg(windows)]
+#[test]
+fn the_stop_event_fixes_the_sizes_and_exits_zero() {
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenEventW, SetEvent, EVENT_MODIFY_STATE};
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("a.wav");
+    let log = dir.path().join("capture.log");
+    let child = capture(&[
+        "record",
+        "--fake",
+        "tone",
+        "--log",
+        log.to_str().unwrap(),
+        out.to_str().unwrap(),
+    ])
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
+    wait_for_size(&out, 44 + 9600 * 2);
+    let name = HSTRING::from(format!("Local\\mnemosyne-stop-{}", child.id()));
+    unsafe {
+        let h = OpenEventW(EVENT_MODIFY_STATE, false, &name).expect("the sidecar's stop event");
+        SetEvent(h).unwrap();
+        let _ = CloseHandle(h);
+    }
+    let output = wait_exit(child);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let frames = assert_final(&out);
+    assert!(frames >= 9600, "{frames}");
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(text.contains(" stopped reason=stopped "), "{text}");
+}
+
 #[test]
 fn a_hard_kill_leaves_a_file_whose_sizes_were_rewritten() {
     let dir = tempfile::tempdir().unwrap();
@@ -148,7 +189,7 @@ fn a_hard_kill_leaves_a_file_whose_sizes_were_rewritten() {
     .spawn()
     .unwrap();
     std::thread::sleep(Duration::from_millis(1500));
-    child.kill().unwrap(); // SIGKILL: no chance to clean up
+    child.kill().unwrap(); // SIGKILL / TerminateProcess: no chance to clean up
     child.wait().unwrap();
     let h = header_of(&out);
     assert_ne!(h.data, 0xFFFF_FFFF, "sizes were rewritten while recording");
@@ -337,8 +378,8 @@ fn a_real_target_is_not_supported_yet_and_usage_errors_exit_two() {
         let output = capture(&args).output().unwrap();
         assert_eq!(output.status.code(), Some(2), "{args:?}");
     }
-    // A real target: on macOS a device that does not exist fails to open (exit 1); elsewhere
-    // real targets are not supported at all (exit 2). (`--target system` is not tried here:
+    // A real target: on macOS and Windows a device that does not exist fails to open (exit 1);
+    // elsewhere real targets are not supported at all (exit 2). (`--target system` is not tried here:
     // on a Mac without the permission it waits for the prompt.)
     let output = capture(&[
         "record",
@@ -352,6 +393,9 @@ fn a_real_target_is_not_supported_yet_and_usage_errors_exit_two() {
     if cfg!(target_os = "macos") {
         assert_eq!(output.status.code(), Some(1), "{stderr}");
         assert!(stderr.contains("no audio device with the UID"), "{stderr}");
+    } else if cfg!(windows) {
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("no audio endpoint with the id"), "{stderr}");
     } else {
         assert_eq!(output.status.code(), Some(2), "{stderr}");
         assert!(
@@ -414,8 +458,8 @@ fn devices_and_doctor_print_json() {
     let output = capture(&["devices"]).output().unwrap();
     assert_eq!(output.status.code(), Some(0));
     let v: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    if cfg!(target_os = "macos") {
-        // Core Audio's devices behind the `system` entry (a runner may have only that one).
+    if cfg!(any(target_os = "macos", windows)) {
+        // The OS's devices behind the `system` entry (a runner may have only that one).
         assert_eq!(v[0]["id"], 1, "{v}");
         assert_eq!(v[0]["name"], "system", "{v}");
         assert_eq!(v[0]["media_class"], "Audio/Sink", "{v}");
@@ -430,7 +474,7 @@ fn devices_and_doctor_print_json() {
 }
 
 #[test]
-fn apps_prints_json_on_macos_and_is_unsupported_elsewhere() {
+fn apps_prints_json_on_macos_and_windows_and_is_unsupported_elsewhere() {
     let child = capture(&["apps"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -439,7 +483,7 @@ fn apps_prints_json_on_macos_and_is_unsupported_elsewhere() {
     let own = i64::from(child.id());
     let output = child.wait_with_output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
-    if cfg!(target_os = "macos") {
+    if cfg!(any(target_os = "macos", windows)) {
         assert_eq!(output.status.code(), Some(0), "{stderr}");
         let v: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         // A runner may have no process capturing: the shape is what matters.

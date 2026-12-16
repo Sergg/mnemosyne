@@ -60,6 +60,33 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = [
     "NSUUID",
 ] }
 
+# Windows only: WASAPI (endpoints, the microphone, process loopback for the system's audio, the
+# classic loopback fallback), audio sessions for `apps`, the registry for `doctor` and the named
+# stop event, all through Microsoft's `windows` crate (raw WASAPI, no cpal: the loopback paths need
+# it anyway). Pinned like the macOS bindings: they are generated and a bump can rename things;
+# 0.62.2 is the version cpal 0.18.2 uses, so the lock holds one copy. `implement` is for the
+# ActivateAudioInterfaceAsync completion handler. Only the Windows CI job compiles and runs it;
+# `cargo check --target x86_64-pc-windows-msvc` type-checks it on Linux.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "=0.62.2", features = [
+    "std",
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Media_KernelStreaming",
+    "Win32_Media_Multimedia",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Performance",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_UI_Shell_PropertiesSystem",
+] }
+windows-core = "=0.62.2"
+
 [dev-dependencies]
 tempfile = "3"
 

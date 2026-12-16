@@ -4,6 +4,10 @@
 //! On macOS these are Core Audio's process objects (`macos/processes.rs`) whose input is
 //! running. Browsers capture from helper processes (`com.google.Chrome.helper`,
 //! `com.apple.WebKit.GPU`); the backend maps those to an app by bundle id.
+//!
+//! On Windows they are the active audio sessions on the capture endpoints
+//! (`windows/processes.rs`); `bundle_id` and `name` are both the executable's file name
+//! (`Zoom.exe`, `ms-teams.exe`, `chrome.exe`), which the backend tells apart by the ".exe".
 
 use serde::Serialize;
 
@@ -11,7 +15,8 @@ use serde::Serialize;
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct CaptureProcess {
     pub pid: i32,
-    /// "" when the process has no bundle (a command-line tool).
+    /// "" when the process has no bundle (a command-line tool). Windows: the executable's file
+    /// name ("Zoom.exe"; "" when the process cannot be opened).
     pub bundle_id: String,
     /// The executable's file name ("zoom.us", "Google Chrome Helper"); "" when unknown.
     pub name: String,
@@ -26,8 +31,8 @@ pub struct RawProcess {
     pub running_input: bool,
 }
 
-/// Whether this system can list them (macOS); elsewhere `apps` exits 2.
-pub const SUPPORTED: bool = cfg!(target_os = "macos");
+/// Whether this system can list them (macOS, Windows); elsewhere `apps` exits 2.
+pub const SUPPORTED: bool = cfg!(any(target_os = "macos", windows));
 
 /// The processes with input running, without `own_pid` (this sidecar), one entry per pid,
 /// in pid order so the output is stable.
@@ -56,14 +61,19 @@ pub fn name_from_path(path: &str) -> String {
         .to_string()
 }
 
-/// The processes capturing audio input right now (macOS only).
+/// The processes capturing audio input right now (macOS, Windows).
 pub fn list() -> anyhow::Result<Vec<CaptureProcess>> {
     #[cfg(target_os = "macos")]
     {
         let own = std::process::id() as i32;
         Ok(select(crate::macos::processes::all()?, own))
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        let own = std::process::id() as i32;
+        Ok(select(crate::windows::processes::all()?, own))
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         anyhow::bail!("listing the apps that capture audio is not supported on this system")
     }
@@ -138,8 +148,8 @@ mod tests {
     }
 
     #[test]
-    fn listing_is_macos_only() {
-        assert_eq!(SUPPORTED, cfg!(target_os = "macos"));
+    fn listing_is_macos_and_windows_only() {
+        assert_eq!(SUPPORTED, cfg!(any(target_os = "macos", windows)));
         if !SUPPORTED {
             let e = list().unwrap_err();
             assert!(e.to_string().contains("not supported"), "{e}");

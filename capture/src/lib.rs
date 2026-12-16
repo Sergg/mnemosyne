@@ -4,9 +4,10 @@
 //! after a clean stop and repairable (services/recovery.py `repair_wav`) after a kill.
 
 //!
-//! Real sources exist on macOS only (`macos/`: Core Audio devices, cpal for the microphone, a
-//! global process tap for the system's audio); Linux records with `pw-record` and only the
-//! fake sources build here.
+//! Real sources exist on macOS (`macos/`: Core Audio devices, cpal for the microphone, a
+//! global process tap for the system's audio) and Windows (`windows/`: WASAPI endpoints, a
+//! capture stream for the microphone, process loopback or the default output's loopback for
+//! the system's audio); Linux records with `pw-record` and only the fake sources run here.
 
 pub mod apps;
 pub mod devices;
@@ -19,6 +20,8 @@ pub mod record;
 pub mod resample;
 pub mod source;
 pub mod wav;
+/// The Windows side. Its pure parts (formats, the silence timeline, ids) build everywhere.
+pub mod windows;
 
 /// The fixed rate of the output file. A source's own rate may change under a recording.
 pub const DEFAULT_RATE: u32 = 48_000;
@@ -44,7 +47,8 @@ impl std::fmt::Display for OpenError {
 /// The `--target` that means the system's audio (every app's output).
 pub const SYSTEM_TARGET: &str = "system";
 
-/// Open a real source: a device UID or "system". `voice_processing` records a microphone
+/// Open a real source: a device UID (macOS), an endpoint id (Windows) or "system".
+/// `voice_processing` records a microphone
 /// through Apple's voice processing (echo cancellation; macOS only, never "system").
 pub fn open_target(
     target: &str,
@@ -57,7 +61,11 @@ pub fn open_target(
     {
         macos::open(target, voice_processing).map_err(OpenError::Failed)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        crate::windows::open(target).map_err(OpenError::Failed)
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         Err(OpenError::Unsupported(format!(
             "recording {target:?} is not supported on this system yet"

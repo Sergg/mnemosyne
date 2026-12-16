@@ -3,21 +3,23 @@
 Audio capture sidecar. It keeps `pw-record`'s contract with the backend (see
 `backend/mnemosyne/audio/capture.py`), so the live transcript, level meters, capture health,
 recovery and the Opus conversion do not change. On macOS it is what records (Core Audio: the
-microphone and, through a process tap, the system's output); Linux records with `pw-record`.
-Design: `docs/plans/2026-11-09-macos.md` ("The capture sidecar").
+microphone and, through a process tap, the system's output), on Windows too (WASAPI: the
+microphone and, through process loopback, the system's output); Linux records with `pw-record`.
+Design: `docs/plans/2026-11-09-macos.md` ("The capture sidecar"), Windows in
+`docs/plans/2026-12-16-windows.md` §5.2.
 
 ```bash
 cargo test                                   # on any OS: the WAV writer, resampler and fake sources
 cargo run -- record --fake tone out.wav      # a 440 Hz tone, in real time; Ctrl-C stops it cleanly
 cargo run -- devices                         # JSON, the backend's AudioDevice shape ([] without a real source)
 cargo run -- doctor                          # JSON: version, os, what can be recorded here
-cargo run -- apps                            # JSON: processes capturing audio input (macOS; exit 2 elsewhere)
+cargo run -- apps                            # JSON: processes capturing audio input (macOS, Windows; exit 2 elsewhere)
 ```
 
 ## record
 
 ```
-mnemosyne-capture record --target <uid|system> [--voice-processing] [--rate 48000] [--channels 1]
+mnemosyne-capture record --target <uid|endpoint id|system> [--voice-processing] [--rate 48000] [--channels 1]
                          [--log <file>] [--stdin-stop] <out.wav>
 mnemosyne-capture record --fake <tone[:hz]|silence|file:<path.wav>> [...] <out.wav>
 ```
@@ -27,7 +29,11 @@ mnemosyne-capture record --fake <tone[:hz]|silence|file:<path.wav>> [...] <out.w
   two sizes are rewritten to what is in the file, so a recorder killed outright leaves a valid
   WAV; `services/recovery.py` `repair_wav` finishes the job.
 - SIGTERM, SIGINT (or end of stdin with `--stdin-stop`) writes the final sizes and exits 0. The
-  backend sends SIGTERM and kills after 5 s.
+  backend sends SIGTERM and kills after 5 s. On Windows, where there is no SIGTERM, the sidecar
+  creates a manual-reset named event `Local\mnemosyne-stop-<its pid>` before it opens the source
+  and a thread waits on it; the backend sets it (`backend/mnemosyne/procs.py` `request_stop`) and
+  the recording ends the same way. Ctrl+C / Ctrl+Break still work; TerminateProcess (the
+  backend's kill) leaves the file as the last 5-second size rewrite had it.
 - Whatever the source's rate, the output is one fixed rate (default 48 kHz; rubato's FFT
   resampler), downmixed to mono. A source may change rate mid-recording (AirPods opening the
   microphone): the old run is drained, the new one resampled, the file stays one WAV.
@@ -111,6 +117,74 @@ and runs it. Hosted runners have no TCC grants and maybe no audio device, so the
 only check shapes and that the tap either opens, fails with a clear error, or waits at the
 permission step after the tap and the aggregate device were made (the test prints probes of
 where an IOProc waits).
+
+## Windows (`src/windows/`)
+
+Windows 10 22H2 and 11, x64. Raw WASAPI through Microsoft's `windows` crate (no cpal: the
+loopback paths need it anyway, and one capture loop serves every source). Every COM object lives
+on the source's own thread (MTA); streams are shared mode with a 200 ms buffer, read every 10 ms.
+
+- `devices`: `{id: 1, name: "system", description: "System audio (all apps)", media_class:
+  "Audio/Sink"}` first, then every active input endpoint as an `Audio/Source` and every active
+  output endpoint as an `Audio/Sink`. `name` is the endpoint id string
+  (`{0.0.1.00000000}.{guid}` for inputs, `{0.0.0.00000000}.{guid}` for outputs), stable across
+  reboots: what the UI saves and `--target` takes. `description` is the FriendlyName ("Microphone
+  (Realtek(R) Audio)"). `id` is a 31-bit FNV-1a hash of the endpoint id (Windows has no integer
+  ids; never 0 or 1, a collision takes the next number), so it is stable too. `default` marks the
+  default input and the default output (console role). `is_monitor` and `is_echo_cancelled` are
+  false.
+- `--target <input endpoint id>`: the microphone, a shared-mode capture stream at the endpoint's
+  mix format (float32, s16, s24, s32, u8 or float64, any channel count, downmixed and resampled
+  to 48 kHz as on the Mac). When the endpoint goes away or changes format (a Bluetooth headset
+  switching to the hands-free profile) WASAPI answers `AUDCLNT_E_DEVICE_INVALIDATED`: the stream is
+  opened again (`note source=mic stream_ended=... reopened=true format=...`, then `rate_change`),
+  for up to about 5 s (25 tries, 200 ms apart), after which the recording ends with exit 1. A
+  microphone the privacy settings block delivers silence, which `stats` / `digital_silence` show.
+- `--target system`: **process loopback** (`ActivateAudioInterfaceAsync` on
+  `VAD\Process_Loopback`, `PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE` on the sidecar's own
+  pid): every process's audio whichever output device it plays to, so switching to a headset
+  mid-call keeps the far end. Format chosen by us (48 kHz stereo float32, else s16, converted by
+  WASAPI). It exists from build 20348 (Windows 11). Where it does not open (Windows 10 22H2 is
+  19045), the fallback is the **classic loopback** of the default output endpoint
+  (`AUDCLNT_STREAMFLAGS_LOOPBACK`), polled every 500 ms for a new default and opened again on it
+  (`note source=system reason=default_output_changed output="..."`); a process loopback that fails
+  25 times in a row mid-recording falls back the same way. With no output device at all it records
+  silence and keeps looking. `MNEMOSYNE_CAPTURE_LOOPBACK=output` forces the fallback (to test it on
+  Windows 11). The first `note` line says which: `capture=process_loopback` or
+  `capture=output_loopback` (with the `reason` process loopback did not open).
+- `--target <output endpoint id>`: that output's classic loopback; away for about 5 s = exit 1.
+- Silence on the timeline (`src/windows/timeline.rs`): loopback hands over **no packets** while
+  nothing plays and none while a device is opened again, where the Mac's tap delivers zeros. So
+  after 150 ms without packets the sidecar writes silence up to 150 ms behind now, and a packet
+  that follows a hole in the packets' own QPC timestamps gets the missing silence before it. The
+  file grows in real time and stays as long as the recording, and mic and system files line up.
+  Nothing is inserted while audio flows (no clicks from clock drift; the drift is caught up in the
+  next quiet stretch). Silence counts as zero buffers in `stats`.
+- `doctor` adds `windows_version` ("10.0.19045.5371"), `windows_build`, `windows_display_version`
+  ("22H2"), `windows_product` (the registry's ProductName, which says "Windows 10" on 11 too),
+  `process_loopback` (it was opened and started just now), `process_loopback_error`,
+  `process_loopback_expected` (build >= 20348), `taps_supported` (= `process_loopback`),
+  `mic_authorization` (authorized, denied or unknown, from the privacy switches) with the raw
+  `mic_consent` {machine, user, desktop_apps} (`ConsentStore\microphone` `Value` under HKLM and
+  HKCU, and HKCU's `NonPackaged\Value`, "Allow" or "Deny"), `default_input` / `default_output`
+  ({id, uid, name, rate, channels, format, format_error}) and `sources: ["fake", "device",
+  "system"]`, `real_capture: true`, `voice_processing: false`.
+- `apps`: the audio sessions on every active capture endpoint (`IAudioSessionManager2`, as the
+  volume mixer reads them; the system-sounds session skipped) whose state is active, as `[{pid,
+  bundle_id, name}]` where `bundle_id` and `name` are both the executable's file name
+  (`Zoom.exe`, `ms-teams.exe`, `Teams.exe`, `chrome.exe`, `msedge.exe`, `firefox.exe`; "" when
+  the process cannot be opened). The backend (`audio/streams.py`) tells a Windows entry by the
+  ".exe". Needs no permission.
+- `--voice-processing` is refused (exit 2), as everywhere but macOS.
+
+Crates (pinned): `windows` / `windows-core` 0.62.2 (the version cpal 0.18.2 uses).
+`cargo check --target x86_64-pc-windows-msvc` and `cargo clippy` with that target type-check it
+on Linux once `rustup target add x86_64-pc-windows-msvc` is done (no MSVC needed); only a
+Windows CI job links and runs it. The pure parts (`format.rs`: WASAPI sample formats to f32,
+`timeline.rs`, `info.rs`: endpoint ids, device ids, the privacy switches, version text, the stop
+event's name) build and are tested on every OS. Hosted runners have no audio devices, so the
+Windows tests check shapes, the stop event, a bogus endpoint's error and the fake sources; real
+capture (microphone, both loopbacks, a device switch, a Bluetooth profile switch) needs a real PC.
 
 Fake sources (every OS) are for tests: `--fake-fast` (no real-time pacing), `--fake-duration`,
 `--fake-switch-rate-after 2s:16000`, `--fake-vanish-after 1s`, `--fake-rate`, `--fake-channels`.

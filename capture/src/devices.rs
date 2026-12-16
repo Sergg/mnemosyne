@@ -16,14 +16,18 @@ pub struct Device {
     pub default: bool,
 }
 
-/// The devices this system can record from: Core Audio's on macOS (plus the `system` entry),
-/// none elsewhere (Linux lists PipeWire's itself).
+/// The devices this system can record from: Core Audio's on macOS, WASAPI's endpoints on
+/// Windows (each with the `system` entry first), none elsewhere (Linux lists PipeWire's itself).
 pub fn list() -> anyhow::Result<Vec<Device>> {
     #[cfg(target_os = "macos")]
     {
         crate::macos::devices()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        crate::windows::devices()
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         Ok(Vec::new())
     }

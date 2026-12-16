@@ -27,19 +27,20 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Record a source to a growing WAV file (SIGTERM or SIGINT ends it cleanly).
+    /// Record a source to a growing WAV file (SIGTERM or SIGINT ends it cleanly; on Windows
+    /// also the named event `Local\mnemosyne-stop-<pid>`).
     Record(Box<RecordArgs>),
     /// List the devices that can be recorded, as JSON.
     Devices,
     /// Say what this binary can do on this machine, as JSON.
     Doctor,
-    /// List the processes capturing audio input right now, as JSON (macOS only).
+    /// List the processes capturing audio input right now, as JSON (macOS and Windows).
     Apps,
 }
 
 #[derive(Args)]
 struct RecordArgs {
-    /// A device UID or "system" (all apps' output).
+    /// A device UID (macOS), an endpoint id (Windows) or "system" (all apps' output).
     #[arg(long)]
     target: Option<String>,
     /// Output sample rate; whatever the source runs at is resampled to it.
@@ -154,6 +155,35 @@ fn record(args: RecordArgs) -> ExitCode {
     if args.rate == 0 {
         return unsupported("--rate must be positive");
     }
+    // Listen for a stop before the source opens (which may take seconds): a stop asked for
+    // meanwhile still ends the recording cleanly.
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let stop = Arc::clone(&stop);
+        if let Err(e) = ctrlc::set_handler(move || stop.store(true, Ordering::SeqCst)) {
+            eprintln!("mnemosyne-capture: cannot handle signals: {e}");
+            return ExitCode::from(1);
+        }
+    }
+    // Windows has no SIGTERM: the backend sets this process's named stop event instead
+    // (backend/mnemosyne/procs.py `request_stop`).
+    #[cfg(windows)]
+    {
+        let stop = Arc::clone(&stop);
+        if let Err(e) =
+            mnemosyne_capture::windows::stop::listen(move || stop.store(true, Ordering::SeqCst))
+        {
+            eprintln!("mnemosyne-capture: {e:#}; only Ctrl+C or a kill ends this recording");
+        }
+    }
+    if args.stdin_stop {
+        let stop = Arc::clone(&stop);
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+            stop.store(true, Ordering::SeqCst);
+        });
+    }
+
     let mut source: Box<dyn Source> = match (&args.fake, &args.target) {
         (Some(spec), _) => match fake_source(spec, &args) {
             Ok(f) => Box::new(f),
@@ -185,22 +215,6 @@ fn record(args: RecordArgs) -> ExitCode {
         },
         None => Log::none(),
     };
-
-    let stop = Arc::new(AtomicBool::new(false));
-    {
-        let stop = Arc::clone(&stop);
-        if let Err(e) = ctrlc::set_handler(move || stop.store(true, Ordering::SeqCst)) {
-            eprintln!("mnemosyne-capture: cannot handle signals: {e}");
-            return ExitCode::from(1);
-        }
-    }
-    if args.stdin_stop {
-        let stop = Arc::clone(&stop);
-        std::thread::spawn(move || {
-            let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
-            stop.store(true, Ordering::SeqCst);
-        });
-    }
 
     let mut settings = Settings::new(args.rate);
     if let Some(ms) = args.size_interval_ms {
