@@ -13,11 +13,12 @@ recordings read) and the visible source, still "mnemosyne_aec_source", comes out
 suppressor. DeepFilterNet aborts its process when it falls behind; being its own child, that
 leaves the canceller and any recording of it alone, and a plain copy takes the visible source over.
 
-On a Mac there is no PipeWire: echo cancellation is Apple's voice processing on the microphone
-being recorded (the capture sidecar's `--voice-processing`, audio/sidecar.py). "Running" then
-only means the next recordings of a microphone go through it; there is no process, no separate
-source, no microphone to pick and no noise suppressor behind it (voice processing turns noise
-down by itself).
+On a Mac and on Windows there is no PipeWire: echo cancellation is the system's voice
+processing on the microphone being recorded (the capture sidecar's `--voice-processing`,
+audio/sidecar.py): Apple's voice processing on a Mac, Windows' echo cancellation (the Voice
+Capture DSP) on Windows. "Running" then only means the next recordings of a microphone go through
+it; there is no process, no separate source, no microphone to pick and no noise suppressor
+behind it (voice processing turns noise down by itself).
 
 "Make it the default microphone" (`virtual_mic_default`): while the visible source runs it is
 PipeWire's default source (`wpctl set-default`), so apps that just use "the default mic" get it;
@@ -54,11 +55,16 @@ MODULE_PATHS = (
 )
 
 
-# Windows has neither PipeWire nor voice processing in the capture helper yet (plan §7.3).
-WINDOWS_UNSUPPORTED = (
-    "Echo cancellation is not supported on Windows yet. Use headphones in calls, so the "
-    "microphone does not pick up the other side from your speakers."
-)
+# Where echo cancellation is the capture sidecar's voice processing, and its name there.
+VOICE_PROCESSING_NAMES = {
+    "darwin": "Apple's voice processing",
+    "win32": "Windows' echo cancellation (Voice Capture DSP)",
+}
+
+
+def _voice_processing_platform() -> bool:
+    return sys.platform in VOICE_PROCESSING_NAMES
+
 
 # PipeWire node names are plain identifiers; anything else is not put into the module args.
 _NODE_NAME = re.compile(r"^[A-Za-z0-9_.:@+-]+$")
@@ -173,7 +179,7 @@ class EchoCancelStatus:
 
 
 class EchoCancelManager:
-    # On a Mac: recordings of a microphone go through voice processing.
+    # On a Mac and Windows: recordings of a microphone go through voice processing.
     _mac_on = False
 
     def __init__(self, pw_cli: str = "pw-cli"):
@@ -201,9 +207,7 @@ class EchoCancelManager:
     # ---- capability ----------------------------------------------------
 
     def supported(self) -> tuple[bool, str | None]:
-        if sys.platform == "win32":
-            return False, WINDOWS_UNSUPPORTED
-        if sys.platform == "darwin":
+        if _voice_processing_platform():
             from . import sidecar
 
             return sidecar.voice_processing_supported()
@@ -220,7 +224,7 @@ class EchoCancelManager:
 
     @property
     def active(self) -> bool:
-        if sys.platform == "darwin":
+        if _voice_processing_platform():
             return self._mac_on
         return self._proc is not None and self._proc.returncode is None
 
@@ -236,12 +240,10 @@ class EchoCancelManager:
         (the default from before comes back at stop()). Turning only that on or off changes the
         default without a restart when the capture side is already pinned.
 
-        On a Mac: microphones are recorded through voice processing from the next recording on
-        (`mic`, `denoise` and `make_default` do not apply)."""
-        if sys.platform == "darwin":
+        On a Mac and Windows: microphones are recorded through voice processing from the next
+        recording on (`mic`, `denoise` and `make_default` do not apply)."""
+        if _voice_processing_platform():
             return self._start_mac()
-        if sys.platform == "win32":
-            return EchoCancelStatus(False, WINDOWS_UNSUPPORTED, False, None)
         mic = valid_mic(mic)
         ok, reason = self.supported()
         if not ok:
@@ -350,7 +352,10 @@ class EchoCancelManager:
         if not ok:
             self._set_mac(False)
             return EchoCancelStatus(False, reason, False, None)
-        logger.info("Echo cancellation: microphones are recorded through voice processing")
+        logger.info(
+            "Echo cancellation: microphones are recorded through %s",
+            VOICE_PROCESSING_NAMES.get(sys.platform, "voice processing"),
+        )
         self._set_mac(True)
         self.mic, self.denoise, self.denoise_error = None, None, None
         return EchoCancelStatus(True, None, sidecar.voice_processing(), None)
@@ -428,7 +433,7 @@ class EchoCancelManager:
         return node
 
     async def stop(self) -> None:
-        if sys.platform == "darwin" or self._mac_on:
+        if _voice_processing_platform() or self._mac_on:
             self._set_mac(False)
         # The default first, so apps move to the real mic before our source goes away.
         await self._release_default()
@@ -456,10 +461,8 @@ class EchoCancelManager:
 
     async def status(self) -> EchoCancelStatus:
         ok, reason = self.supported()
-        if sys.platform == "darwin":
+        if _voice_processing_platform():
             return EchoCancelStatus(ok, reason, ok and self._mac_on, None)
-        if sys.platform == "win32":
-            return EchoCancelStatus(False, reason, False, None)
         node = await asyncio.to_thread(find_source_node) if ok else None
         active = self.active and node is not None
         listening = None

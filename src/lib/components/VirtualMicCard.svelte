@@ -153,10 +153,11 @@
 	{:else if !echo}
 		<p class="text-xs text-gray-500">Loading…</p>
 	{:else if echo.voice_processing}
-		<!-- A Mac: no virtual source, only our own recordings go through voice processing. -->
+		<!-- A Mac or Windows: no virtual source, only our own recordings go through voice processing. -->
 		<p class="text-xs text-gray-500 mb-3">
-			On a Mac there is no virtual microphone for other apps: Mnemosyne records the microphone through Apple's voice
-			processing, which takes out what your speakers play and turns noise down. Calls in other apps use their own
+			On a Mac and on Windows there is no virtual microphone for other apps: Mnemosyne records the microphone through
+			the system's voice processing (Apple's on a Mac, the Voice Capture DSP on Windows), which takes out what your
+			speakers play and turns noise down. Calls in other apps use their own
 			echo cancellation.
 		</p>
 		{#if echo.supported}

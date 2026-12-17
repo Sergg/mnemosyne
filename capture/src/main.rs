@@ -52,8 +52,9 @@ struct RecordArgs {
     /// Append one line per event to this file.
     #[arg(long)]
     log: Option<PathBuf>,
-    /// macOS: record the microphone through Apple's voice processing, which removes what the
-    /// Mac plays from it (echo cancellation) and turns noise down. Not for "system" or --fake.
+    /// Record the microphone through the system's voice processing (Apple's on macOS, the Voice
+    /// Capture DSP on Windows), which removes what the computer plays from it (echo
+    /// cancellation) and turns noise down. Not for "system" or --fake.
     #[arg(long, conflicts_with = "fake")]
     voice_processing: bool,
     /// Also stop (cleanly) when standard input reaches end of file.

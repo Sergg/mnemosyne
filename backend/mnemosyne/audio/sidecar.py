@@ -11,9 +11,10 @@ PATH (the desktop shell puts the app's Contents/MacOS, or its install folder, th
 `name` is the Core Audio UID or the WASAPI endpoint id (stable, what the UI saves); `id` is the
 sidecar's number for it; the extra entry named "system" is all apps' output.
 
-Echo cancellation on a Mac is Apple's voice processing on the microphone itself: while it is on
-(audio/echo_cancel.py `set_voice_processing`), microphones are recorded with
-`--voice-processing`. There is no separate echo-cancelled source as with PipeWire.
+Echo cancellation is the system's voice processing on the microphone itself (Apple's
+VoiceProcessingIO on a Mac, Windows' Voice Capture DSP): while it is on (audio/echo_cancel.py
+`set_voice_processing`), microphones are recorded with `--voice-processing`. There is no
+separate echo-cancelled source as with PipeWire.
 """
 
 from __future__ import annotations
@@ -41,12 +42,16 @@ LOG_ROTATE_BYTES = 2_000_000  # capture.log becomes capture.log.1 at the next re
 _data_dir: Path | None = None
 
 
-# Echo cancellation is on: microphones are recorded through Apple's voice processing. Set by
-# EchoCancelManager on darwin; read when a recorder's command is built.
+# Echo cancellation is on: microphones are recorded through the system's voice processing. Set
+# by EchoCancelManager on darwin and win32; read when a recorder's command is built.
 _voice_processing = False
 
-# The sidecar's `doctor` answer about voice processing, per sidecar file (path, mtime).
-_vp_checked: dict[tuple[str, int], bool] = {}
+# Where the sidecar's `--voice-processing` exists (the rest say "not supported").
+VOICE_PROCESSING_PLATFORMS = ("darwin", "win32")
+
+# The sidecar's `doctor` answer about voice processing, per sidecar file (path, mtime): whether it
+# works and the sidecar's own words when not (`voice_processing_error`, Windows only).
+_vp_checked: dict[tuple[str, int], tuple[bool, str | None]] = {}
 
 
 def configure(data_dir: Path | None) -> None:
@@ -64,10 +69,22 @@ def voice_processing() -> bool:
     return _voice_processing
 
 
+def voice_processing_unavailable() -> str:
+    """Why there is no echo cancellation, in this system's words."""
+    if sys.platform == "win32":
+        return (
+            "Windows' echo cancellation (Voice Capture DSP) is not available on this computer. "
+            "Use headphones in calls, so the microphone does not pick up the other side from "
+            "your speakers."
+        )
+    return "Apple's voice processing is not available on this Mac"
+
+
 def voice_processing_supported() -> tuple[bool, str | None]:
-    """Whether this Mac's sidecar can record a microphone through voice processing, and why
-    not. Asks the sidecar's `doctor` once per sidecar file. Only a Mac has it."""
-    if sys.platform != "darwin":
+    """Whether the sidecar can record a microphone through voice processing (Apple's on a Mac,
+    Windows' Voice Capture DSP), and why not. Asks the sidecar's `doctor` once per sidecar
+    file: on Windows its answer is a real create-and-configure of the DSP (nothing recorded)."""
+    if sys.platform not in VOICE_PROCESSING_PLATFORMS:
         return False, "Echo cancellation is not supported on this system"
     binary = sidecar()
     if binary is None:
@@ -80,10 +97,16 @@ def voice_processing_supported() -> tuple[bool, str | None]:
         report = doctor()
         if report is None:  # not remembered: it may answer next time
             return False, "The capture helper did not answer"
-        _vp_checked[key] = report.get("voice_processing") is True
-    if _vp_checked[key]:
+        error = report.get("voice_processing_error")
+        _vp_checked[key] = (
+            report.get("voice_processing") is True,
+            str(error) if error else None,
+        )
+        if not _vp_checked[key][0]:
+            logger.info("Voice processing is not available: %s", error or "the helper says so")
+    if _vp_checked[key][0]:
         return True, None
-    return False, "Apple's voice processing is not available on this Mac"
+    return False, voice_processing_unavailable()
 
 
 def log_path(data_dir: Path) -> Path:
@@ -201,8 +224,9 @@ def build_record_command(
 
     The output is always 16-bit PCM; `format` exists for capture.build_record_command's
     signature. `log=False` for short measurements (level meters) that would only add noise.
-    `voice_processing` records a microphone through Apple's voice processing (echo
-    cancellation, a Mac only); it never applies to the system audio or a fake source.
+    `voice_processing` records a microphone through the system's voice processing (echo
+    cancellation: Apple's on a Mac, the Voice Capture DSP on Windows); it never applies to the
+    system audio or a fake source.
 
     `MNEMOSYNE_CAPTURE_FAKE` (test-only, e.g. `tone` or `silence`) records the sidecar's fake
     source in place of the device, so the whole recording machinery can run without hardware.
@@ -212,7 +236,7 @@ def build_record_command(
     cmd += ["--fake", fake] if fake else ["--target", device.name or str(device.id)]
     if (
         voice_processing
-        and sys.platform == "darwin"
+        and sys.platform in VOICE_PROCESSING_PLATFORMS
         and not fake
         and device.is_input
         and device.name != SYSTEM_TARGET

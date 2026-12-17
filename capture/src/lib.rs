@@ -48,8 +48,9 @@ impl std::fmt::Display for OpenError {
 pub const SYSTEM_TARGET: &str = "system";
 
 /// Open a real source: a device UID (macOS), an endpoint id (Windows) or "system".
-/// `voice_processing` records a microphone
-/// through Apple's voice processing (echo cancellation; macOS only, never "system").
+/// `voice_processing` records a microphone through the system's voice processing (echo
+/// cancellation: Apple's VoiceProcessingIO on macOS, the Voice Capture DSP on Windows; never
+/// "system").
 pub fn open_target(
     target: &str,
     voice_processing: bool,
@@ -63,7 +64,7 @@ pub fn open_target(
     }
     #[cfg(windows)]
     {
-        crate::windows::open(target).map_err(OpenError::Failed)
+        crate::windows::open(target, voice_processing).map_err(OpenError::Failed)
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
@@ -73,7 +74,8 @@ pub fn open_target(
     }
 }
 
-/// Whether `--voice-processing` can apply to `target` on this system: a microphone, on macOS.
+/// Whether `--voice-processing` can apply to `target` on this system: a microphone, on macOS
+/// or Windows.
 pub fn check_voice_processing(target: &str) -> Result<(), String> {
     if target == SYSTEM_TARGET {
         return Err(
@@ -81,8 +83,8 @@ pub fn check_voice_processing(target: &str) -> Result<(), String> {
                 .to_string(),
         );
     }
-    if !cfg!(target_os = "macos") {
-        return Err("--voice-processing (echo cancellation) needs macOS".to_string());
+    if !cfg!(any(target_os = "macos", windows)) {
+        return Err("--voice-processing (echo cancellation) needs macOS or Windows".to_string());
     }
     Ok(())
 }
@@ -92,14 +94,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn voice_processing_is_for_a_microphone_on_macos() {
+    fn voice_processing_is_for_a_microphone_on_macos_and_windows() {
         let e = check_voice_processing(SYSTEM_TARGET).unwrap_err();
         assert!(e.contains("not to the system audio"), "{e}");
         let mic = check_voice_processing("BuiltInMicrophoneDevice");
-        if cfg!(target_os = "macos") {
+        if cfg!(any(target_os = "macos", windows)) {
             assert!(mic.is_ok());
         } else {
-            assert!(mic.unwrap_err().contains("needs macOS"));
+            assert!(mic.unwrap_err().contains("needs macOS or Windows"));
         }
     }
 
@@ -109,7 +111,7 @@ mod tests {
             Err(OpenError::Unsupported(msg)) => assert!(msg.contains("microphone"), "{msg}"),
             other => panic!("expected unsupported, got {:?}", other.err()),
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         match open_target("BuiltInMicrophoneDevice", true) {
             Err(OpenError::Unsupported(msg)) => assert!(msg.contains("needs macOS"), "{msg}"),
             other => panic!("expected unsupported, got {:?}", other.err()),

@@ -64,8 +64,8 @@ def supported() -> tuple[bool, str | None]:
     if sys.platform == "win32":
         return (
             False,
-            "Noise suppression is not supported on Windows yet. A headset microphone keeps "
-            "background noise down best.",
+            "Not on Windows: echo cancellation there (Windows' Voice Capture DSP) turns noise "
+            "down too",
         )
     if sys.platform == "darwin":
         return (

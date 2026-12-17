@@ -1367,7 +1367,7 @@ async def _echo_response(ctx: AppContext) -> EchoCancelResponse:
         except Exception:
             logger.debug("Could not list devices for the echo canceller's mic", exc_info=True)
     description = names.get(st.mic) if st.mic else None
-    mac = sys.platform == "darwin"
+    mac = sys.platform in ("darwin", "win32")  # voice processing in the sidecar, no PipeWire source
     pending = _wanted_mic(ctx) if st.active and _wanted_mic(ctx) != st.mic else None
     ns_ok, ns_reason = ns.supported()
     return EchoCancelResponse(

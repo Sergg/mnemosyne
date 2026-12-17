@@ -1,11 +1,14 @@
 //! Windows: WASAPI endpoints, the microphone through a shared-mode capture stream, the
 //! system's audio through process loopback (Windows 11) or the default output's loopback
-//! (Windows 10), audio sessions for `apps`, the named stop event. Windows 10 22H2 and 11, x64.
+//! (Windows 10), the microphone through the Voice Capture DSP with `--voice-processing` (echo
+//! cancellation, voice.rs), audio sessions for `apps`, the named stop event. Windows 10 22H2
+//! and 11, x64.
 //! Design: docs/plans/2026-12-16-windows.md §5.2.
 //!
-//! `format`, `timeline` and `info` are pure and build (and are tested) on every OS; the rest
+//! `aec`, `format`, `timeline` and `info` are pure and build (and are tested) on every OS; the rest
 //! is Windows only. The `windows` crate is named `::windows` here: this module shares its name.
 
+pub mod aec;
 pub mod format;
 pub mod info;
 pub mod timeline;
@@ -21,6 +24,8 @@ pub mod processes;
 #[cfg(windows)]
 pub mod stop;
 #[cfg(windows)]
+pub mod voice;
+#[cfg(windows)]
 pub mod wasapi;
 
 #[cfg(windows)]
@@ -30,7 +35,7 @@ pub use platform::*;
 mod platform {
     use super::com::{self, Com};
     use super::info::{self, device_ids};
-    use super::{loopback, mic, wasapi};
+    use super::{loopback, mic, voice, wasapi};
     use crate::devices::Device;
     use crate::source::Source;
     use ::windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
@@ -93,9 +98,9 @@ mod platform {
         Ok(out)
     }
 
-    /// Open `--target`: "system", an input endpoint id (a microphone) or an output endpoint id
-    /// (its loopback).
-    pub fn open(target: &str) -> Result<Box<dyn Source>> {
+    /// Open `--target`: "system", an input endpoint id (a microphone, through the Voice Capture
+    /// DSP when `voice_processing` is set) or an output endpoint id (its loopback).
+    pub fn open(target: &str, voice_processing: bool) -> Result<Box<dyn Source>> {
         if target == SYSTEM_TARGET {
             return Ok(Box::new(loopback::SystemAudio::open()?));
         }
@@ -108,7 +113,11 @@ mod platform {
                 .or_else(|| info::endpoint_flow(target).map(|f| f == info::Flow::Capture))
         };
         match capture {
+            Some(false) if voice_processing => anyhow::bail!(
+                "--voice-processing applies to a microphone, and {target:?} is an output"
+            ),
             Some(false) => Ok(Box::new(loopback::SystemAudio::open_endpoint(target)?)),
+            _ if voice_processing => Ok(Box::new(voice::VoiceMicrophone::open(target)?)),
             _ => Ok(Box::new(mic::Microphone::open(target)?)),
         }
     }
@@ -170,6 +179,14 @@ mod platform {
         );
         // Mac parity: "can the whole system's audio be recorded whichever output plays it".
         report.insert("taps_supported".into(), report["process_loopback"].clone());
+
+        // Echo cancellation: the Voice Capture DSP created and configured (never started).
+        let vp = voice::probe();
+        report.insert("voice_processing".into(), json!(vp.is_ok()));
+        report.insert(
+            "voice_processing_error".into(),
+            json!(vp.err().map(|e| format!("{e:#}"))),
+        );
 
         // Microphone privacy (Settings > Privacy & security > Microphone).
         let machine = com::reg_string(HKEY_LOCAL_MACHINE, MIC_CONSENT, "Value");
@@ -248,6 +265,11 @@ mod platform {
             assert_eq!(m["real_capture"], json!(true));
             assert!(m["windows_build"].as_u64().unwrap() >= 19041);
             assert!(m["process_loopback"].is_boolean());
+            assert!(m["voice_processing"].is_boolean());
+            assert_eq!(
+                m["voice_processing"] == json!(true),
+                m["voice_processing_error"].is_null()
+            );
             let auth = m["mic_authorization"].as_str().unwrap();
             assert!(
                 ["authorized", "denied", "unknown"].contains(&auth),
@@ -257,8 +279,12 @@ mod platform {
 
         #[test]
         fn a_bogus_target_is_a_clear_error() {
-            let e = open("mnemosyne-no-such-device").err().expect("an error");
-            assert!(e.to_string().contains("no audio endpoint"), "{e}");
+            for voice_processing in [false, true] {
+                let e = open("mnemosyne-no-such-device", voice_processing)
+                    .err()
+                    .expect("an error");
+                assert!(e.to_string().contains("no audio endpoint"), "{e}");
+            }
         }
     }
 }

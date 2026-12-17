@@ -4,8 +4,10 @@
 //! `taps_supported` and `voice_processing` (the voice-processing unit exists). On Windows:
 //! `windows_version` / `_build` / `_display_version` / `_product`, `process_loopback` (it
 //! opened just now) with `process_loopback_error` and `process_loopback_expected` (by build),
-//! `taps_supported` (= `process_loopback`), `mic_authorization` and the raw `mic_consent`
-//! switches, `default_input` / `default_output` with their mix formats (windows/mod.rs).
+//! `taps_supported` (= `process_loopback`), `voice_processing` (the Voice Capture DSP was created
+//! and configured just now, nothing started) with `voice_processing_error`, `mic_authorization`
+//! and the raw `mic_consent` switches, `default_input` / `default_output` with their mix formats
+//! (windows/mod.rs).
 
 use serde_json::{json, Value};
 
@@ -19,7 +21,8 @@ pub fn report() -> Value {
         "sources": ["fake"],
         // Whether a real microphone or system audio can be recorded on this system.
         "real_capture": false,
-        // Whether `record --voice-processing` (Apple's echo cancellation on a microphone) works.
+        // Whether `record --voice-processing` (the system's echo cancellation on a microphone:
+        // Apple's voice processing, Windows' Voice Capture DSP) works.
         "voice_processing": false,
     });
     #[cfg(target_os = "macos")]
@@ -42,7 +45,7 @@ mod tests {
         assert_eq!(r["os"], std::env::consts::OS);
         assert!(r["sources"].as_array().unwrap().iter().any(|s| s == "fake"));
         assert!(r["voice_processing"].is_boolean());
-        if !cfg!(target_os = "macos") {
+        if !cfg!(any(target_os = "macos", windows)) {
             assert_eq!(r["voice_processing"], false);
         }
     }
