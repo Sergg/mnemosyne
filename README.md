@@ -1,387 +1,175 @@
-# Mnemosyne
+# Nadezhda
 
-[![CI](https://github.com/corpetty/mnemosyne/actions/workflows/ci.yml/badge.svg)](https://github.com/corpetty/mnemosyne/actions/workflows/ci.yml)
+**Meeting recorder and notes: recording, transcription and summaries, on your own computer.**
 
-A real-time audio transcription, diarization, and summarization desktop app for Linux. Built with Tauri v2, SvelteKit, and Python.
+[![CI](https://github.com/Sergg/mnemosyne/actions/workflows/ci.yml/badge.svg)](https://github.com/Sergg/mnemosyne/actions/workflows/ci.yml)
 
-## Name
+Nadezhda records your calls and meetings (your microphone and the other side's audio, on separate
+tracks), transcribes them while they happen, tells the speakers apart, summarizes them with the LLM
+you choose and keeps everything searchable: decisions, action items, notes, key frames from the
+screen. It runs locally on Linux, Windows and macOS. Nothing leaves your machine unless you send it.
 
-> Mnemosyne is the personification of memory in Greek mythology. She was a Titaness, the daughter of Uranus and Gaia, and the mother of the nine Muses by Zeus. The name derives from the Greek word "mneme," meaning "memory" or "remembrance."
+## The name
 
-## Features
+Nadezhda (Надежда) means "hope". She follows **Vera** ("faith"), our corporate agent: Vera, Nadezhda
+and, one day, Lyubov.
 
-- **Live transcript while recording** (a few seconds behind speech, Parakeet on CPU) with **live speaker labels**: voices are told apart as they speak and people with a saved voice are named on the spot; replaced by the full diarized transcript after stop
-- **Pluggable transcription**: Phonon-2 for English (CPU, installed on demand), WhisperX (GPU), NVIDIA Parakeet TDT via ONNX (CPU, no torch), or any OpenAI-compatible speech server
-- **Speaker diarization** using NVIDIA Nemotron-3-Diarization on NVIDIA GPUs, pyannote.audio (community-1) with a Hugging Face token, or on any CPU a small ONNX model (pyannote segmentation + TitaNet, via sherpa-onnx) with no account; the engines that fit the machine are picked by default
-- **Try it on a sample**: the setup wizard can open a short real meeting (from the AMI corpus, CC BY 4.0), transcribed, before you record anything
-- **Structured summaries**: decisions, action items with owners, open questions and topics as data, with styles (meeting, standup, interview, lecture, brainstorm, client) and your own standing instructions; the client style also keeps what the client said about their goals, concerns and situation
-- **Obsidian-native export**: `[[people]]` links, tags, topics in frontmatter, action items as tasks, optional transcript
-- **Playback synced to the transcript**: click any timestamp to hear that moment; the line being played is highlighted
-- **Import** existing audio or video files (button or drag-and-drop) through the same pipeline
-- **Glossary for names and jargon**: corrections applied to every transcript, a spelling hint for WhisperX and summaries, and an optional LLM pass that fixes misheard names without rephrasing
-- **Editable transcripts**: fix text, reassign a line to another speaker, merge or split segments in place
-- **Search** across every transcript, summary and note, with jump-to-segment
-- **Calendar-aware**: paste your calendar's private ICS link and recordings are named after the meeting in progress, invitees are offered as speaker names, and a banner offers to record when a meeting starts
-- **Storage control**: see what audio takes space, delete audio but keep the transcript, or keep audio for N days only
-- **Live copilot**: while recording, running notes (so far, decided, to do, open) refresh every few minutes, and you can ask "what did they just say about X?" mid-meeting
-- **Talk time and chapters**: a who-spoke-when strip and talk-time table per meeting, and LLM chapters you can jump to from the summary
-- **Tasks across meetings**: every action item in one list, tick them off (kept when you re-summarize, `- [x]` in Obsidian)
-- **Follow-up drafts**: an email or chat recap of decisions and next steps, ready to paste
-- **Pre-meeting brief**: when a recurring meeting (or the same people) comes around, what is still open from last time
-- **Mention alerts**: a notification when your name comes up while recording
-- **Weekly digest**: one note per week with an overview and themes from the LLM plus every decision and action item, on demand or on a schedule, saved to your vault
-- **Action items to GitHub issues**: tick items in a summary and create issues in your repository, linked back from the meeting
-- **MCP server**: search, read and ask your meetings from Claude Code, Claude Desktop or any MCP client
-- **Ask your meetings** (Ctrl+K): questions answered from your transcripts with numbered citations that jump to the exact moment; history is kept
-- **Speakers that stick**: rename a speaker once and the app remembers the voice, labelling that person automatically in future meetings
-- **Level meters and a capture self-test**: see every source's level while recording, check a mic before a call, and verify that system audio is really captured from your output (it plays a short tone and checks it arrives)
-- **Echo cancellation** with one click: PipeWire's WebRTC canceller is loaded on demand and exposed as a virtual mic, so no headphones are needed, with optional DeepFilterNet noise suppression behind it
-- **Your devices**: one always-on main computer holds the library and does the work; a laptop paired with it shows that library and records into it with its own microphone and call audio, keeping recordings until the main computer can be reached (Settings → Devices and people, docs/remote-access.md)
-- **Your other computers' models**: a laptop paired for library sync can summarize with the desktop's Ollama, vLLM or built-in models and send its final transcriptions to the desktop's engine and GPU, falling back to its own when the desktop is off
-- **Team server**: one machine for a group, opened in Chrome or Edge with nothing to install; everyone signs in with an invite link and has their own meetings, reviewers read everyone's, admins manage people; start one from the desktop app with Settings → Devices and people → Team server (docs/team-server.md)
-- **Recording in the browser**: the microphone and a call's audio (a shared tab or screen) sent to the server as they are recorded, with an optional consent prompt kept in the meeting's history
-- **Records**: earlier transcripts and summaries kept, chained seals that show changes made outside the app, a retention period, legal holds, a deletion log and a zip export with checksums
-- **Flagged phrases**: lines using phrases you list wait in a Review view until someone signs them off
-- **Organizations**: people grouped by who they are with, their meetings, what they said and open tasks, in the pre-meeting brief too
-- **HubSpot**: send a meeting to the contacts' record (summary, notes, tasks), update it on the next push, bring companies in as organizations
-- **Identifier redaction**: Social Security, account, routing and card numbers and dates of birth masked in exports and CRM pushes, optionally in stored transcripts
-- **Echo-safe**: mic segments that merely repeat what came out of the speakers are dropped, so no-headphones calls still attribute correctly
-- **Per-source attribution**: mic and system audio are captured separately, so your own speech is labelled with your name and only the remote side is diarized
-- **Summaries with nothing else installed**: a built-in model (Qwen3 via llama.cpp, downloaded once, on your GPU through Vulkan or on the CPU), or Ollama, vLLM, OpenAI or Anthropic
-- **Multiple audio sources** — capture system audio and microphone simultaneously via PipeWire
-- **Session management** — SQLite-backed sessions; transcription runs as background jobs with live progress
-- **Settings UI** — engine, models, providers and keys are configured in-app and persisted to `~/.config/mnemosyne/config.toml`
-- **Obsidian integration** — export sessions as markdown with YAML frontmatter directly to your vault
-- **Desktop app** — native Linux window via Tauri v2 (not a browser tab)
-- **Storage-friendly** — audio saved as OGG/Opus (~12x smaller than WAV)
+Nadezhda is based on [Mnemosyne](https://github.com/corpetty/mnemosyne) by Corey Petty, released under
+the MIT license (see [License](#license)). The rename is in progress: the app's commands, packages,
+data folders and environment variables are still called `mnemosyne` (for example `mnemosyne --toggle`,
+`~/.local/share/com.corpetty.mnemosyne/`, `MNEMOSYNE_*`), and this README uses those names until the
+code is renamed too.
+
+## What it does
+
+**Recording**
+- Microphone and system audio captured separately, so your own words are labelled with your name and
+  only the remote side is diarized; level meters, a capture self-test, recovery after a crash.
+- Echo cancellation: PipeWire's WebRTC canceller on Linux (with optional DeepFilterNet noise
+  suppression), Apple's voice processing on a Mac, Windows' Voice Capture DSP on Windows.
+- Auto-record when a call starts, stop after long silence, a tray icon and a global shortcut.
+- Screen video beside the audio (a window, a monitor or all monitors) and key frames with OCR.
+
+**Transcription and speakers**
+- A live transcript a few seconds behind speech, with live speaker labels.
+- Engines that fit the machine: Phonon-2 for English (CPU), WhisperX (NVIDIA GPU), NVIDIA Parakeet
+  through ONNX (any CPU), or any OpenAI-compatible speech server.
+- Speakers: NVIDIA Nemotron on NVIDIA GPUs, pyannote, or a small ONNX model on any CPU. Rename a
+  speaker once and the voice is recognised in later meetings.
+- Glossary for names and jargon, editable transcripts, echo-safe attribution on calls without headphones.
+
+**Summaries and follow-up**
+- Structured summaries (decisions, action items with owners and due dates, open questions, chapters)
+  in styles for meetings, stand-ups, interviews, lectures and client calls, plus meeting types with
+  their own agenda and sections.
+- A built-in summary model (Qwen3 through llama.cpp), Ollama, vLLM, OpenAI or Anthropic.
+- A live copilot during the meeting, follow-up drafts, a pre-meeting brief, a weekly digest, tasks across
+  meetings, "Ask your meetings" with citations (Ctrl+K).
+
+**Notes, sharing and integrations**
+- Live shared notes edited by everyone in the meeting, guests included, through a link.
+- Calendar: a private ICS link, Google Calendar (sign in with Google), GNOME Online Accounts on Linux,
+  classic Outlook on Windows.
+- Obsidian export with `[[people]]` links and tasks that sync back, Google Drive, projects, Markdown and
+  subtitle export, GitHub issues, Linear, Jira, Slack, Matrix, HubSpot.
+- Library sync between your own computers, a laptop recording into your main computer, a team server for
+  a group, publications behind encrypted links, an MCP server for Claude and other MCP clients.
+
+**Privacy**
+- Local first: no telemetry, no account, no cloud model unless you configure one. Encryption at rest
+  (Linux and macOS), identifier redaction, records with chained seals, retention periods and legal holds.
+
+## Platforms
+
+| | Recording | Install |
+|---|---|---|
+| Linux | PipeWire (`pw-record`) | AppImage, deb, rpm, Flatpak |
+| Windows 10 22H2 / 11, x64 | WASAPI through the `mnemosyne-capture` sidecar | NSIS installer, per user, no administrator; guide: [docs/windows.md](docs/windows.md) |
+| macOS 15.4+, Apple silicon | Core Audio through the `mnemosyne-capture` sidecar | signed app and dmg; guide: [docs/macos.md](docs/macos.md) |
+
+Installers carry no Python, torch or models: on first launch the app installs its backend with `uv`
+into a per-user folder and downloads the models you choose, with progress. An offline AppImage carries
+the CPU engines for machines without a network.
+
+Not on Windows yet: DeepFilterNet noise suppression and encryption at rest.
 
 ## Architecture
 
 ```
-Tauri v2 (Rust)          — Window management, native dialogs
-SvelteKit (Svelte 5)     — Frontend UI, reactive state via runes
-Python FastAPI (sidecar)  — Audio capture, ML inference, API server on :8008
+Tauri v2 (Rust)          window, tray, installing and supervising the backend
+SvelteKit (Svelte 5)     the UI, a static single-page app
+Python 3.13 FastAPI      recording, ML, storage, the API on 127.0.0.1:8008
+capture/ (Rust)          audio capture sidecar on Windows and macOS
+link/ (Rust, iroh)       remote access, library sync, guest notes
 ```
 
-The Python backend runs as a sidecar process managed by Tauri. The frontend communicates with it over HTTP (REST) and WebSocket (real-time transcription streaming).
+The UI talks to the backend over REST and a WebSocket. Details: [docs/architecture.md](docs/architecture.md),
+the HTTP and WebSocket contract: [docs/api-reference.md](docs/api-reference.md).
 
-### LLM Infrastructure
+## Developing
 
-Summarization is LAN-first by default:
-
-- **Ollama** (configurable URL, default `localhost:11434`)
-- **vLLM** (configurable URL, OpenAI-compatible API)
-- **OpenAI** and **Anthropic** available when API keys are set
-
-## Prerequisites
-
-macOS (Apple silicon) test builds: docs/macos.md
-
-- Linux with PipeWire audio (Fedora 43+, Ubuntu 22.04+, etc.)
-- NVIDIA GPU with CUDA support (for WhisperX inference)
-- [Rust](https://rustup.rs/) (1.77+)
-- [Node.js](https://nodejs.org/) 22.x (pinned via `.nvmrc`)
-- [pnpm](https://pnpm.io/) (10+)
-- [uv](https://docs.astral.sh/uv/) (Python project manager)
-- [ffmpeg](https://ffmpeg.org/) (for audio format conversion)
-- Tauri system dependencies:
-  ```bash
-  # Fedora
-  sudo dnf install webkit2gtk4.1-devel openssl-devel curl wget file \
-    libappindicator-gtk3-devel librsvg2-devel pango-devel
-  ```
-- HuggingFace account with accepted model licenses:
-  - [pyannote/speaker-diarization-3.1](https://huggingface.co/pyannote/speaker-diarization-3.1)
-  - [pyannote/segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0)
-
-## Setup
-
-1. **Clone and install frontend dependencies:**
-   ```bash
-   git clone <repo-url> && cd mnemosyne
-   nvm use  # uses Node 22 from .nvmrc
-   pnpm install
-   ```
-
-2. **Set up the Python backend:**
-   ```bash
-   cd backend
-   uv sync --extra gpu --group dev  # Python 3.13 venv, API deps, torch (CUDA 12.8) + WhisperX, test tools
-   ```
-
-   The `gpu` extra is several GB. Omit it to run the API without transcription (tests and UI work still function).
-
-3. **Configure environment:**
-   ```bash
-   cp backend/.env.example backend/.env
-   # Edit backend/.env and set:
-   #   HF_TOKEN=your_huggingface_token
-   #   OLLAMA_URL=http://your-ollama-server:11434
-   #   OBSIDIAN_VAULT_PATH=/path/to/your/vault  (optional)
-   ```
-
-4. **Run in development mode (single terminal):**
-   ```bash
-   pnpm tauri dev
-   ```
-
-   Tauri automatically spawns the Python backend (via `uv run uvicorn`) and manages its lifecycle. The backend starts on `127.0.0.1:8008` with hot-reload enabled. When you close the window, the backend is automatically shut down.
-
-## Usage
-
-On first launch a short setup walks through your audio devices (with a level check and a
-system-audio capture test), the transcription engine, the model for summaries, and optionally
-your Obsidian vault and calendar. Run it again any time from Settings.
-
-1. **Create a session** using the sidebar
-2. **Select audio devices** — check the microphone and/or system audio monitors you want to capture
-3. **Record** — click Record or press `Ctrl+R`; press `Ctrl+S` to stop and transcribe
-4. **View transcript** — diarized segments appear in the Transcript tab with speaker labels and timestamps
-5. **Summarize** — switch to the Summary tab, pick a provider/model, and click Summarize
-6. **Take notes** — use the Notes tab for freeform markdown notes per session
-7. **Export to Obsidian** — configure your vault path in the Export tab and click Export
-
-### Tray and a global record shortcut
-
-Mnemosyne adds a tray icon with Start/Stop recording, Show and Quit (GNOME needs the AppIndicator
-extension to show tray icons). Wayland does not let apps grab global keys, so bind a desktop shortcut
-(GNOME Settings → Keyboard → Custom Shortcuts, or KDE's Shortcuts) to:
+You need [Rust](https://rustup.rs/), [Node.js](https://nodejs.org/) 22 (`.nvmrc`), [pnpm](https://pnpm.io/)
+10+ and [uv](https://docs.astral.sh/uv/). On Linux also PipeWire, ffmpeg and Tauri's system packages
+(Fedora: `webkit2gtk4.1-devel openssl-devel libappindicator-gtk3-devel librsvg2-devel pango-devel`); on
+Windows Git for Windows (the build scripts run in Git Bash) and Visual Studio Build Tools with C++.
 
 ```bash
-mnemosyne --toggle
+pnpm install
+cd backend && uv sync --extra onnx --group dev    # add --extra gpu for torch, WhisperX and NeMo (several GB)
+cd .. && pnpm tauri dev                           # Vite + the Tauri window + the backend
 ```
 
-`--start` and `--stop` also work. The running app receives the command; if it isn't running, it starts
-and performs the action once ready. Recording from the tray or shortcut always starts a new session
-with the devices you last selected (remembered across restarts); if none are selected yet, the
-window opens on the Recording tab instead.
+Checks:
 
-The virtual microphone (echo cancelled, optionally denoised, for Zoom, Meet and other apps) is managed
-in Settings → Recording → Virtual microphone, where it can also be made the default microphone while it
-runs. The tray's "Virtual mic" item and `mnemosyne --mic on|off|toggle` turn it on and off.
+```bash
+pnpm check          # svelte-check, must stay at 0 errors
+pnpm test:backend   # backend pytest (no GPU or network needed)
+pnpm lint:backend   # ruff
+pnpm test:e2e       # Playwright against a demo-mode backend
+```
 
-### Use your meetings from Claude (MCP)
+`MNEMOSYNE_DEMO=1` gives canned transcripts and LLM replies, handy for trying the UI with no models
+(`bash tests-e2e/start-backend.sh`). `cd backend && uv run mnemosyne-bench --synthetic` measures word
+error rate, speaker accuracy and speed of an engine. Conventions for contributors: [CLAUDE.md](CLAUDE.md)
+and [docs/development.md](docs/development.md).
 
-Mnemosyne ships an MCP server, `mnemosyne-mcp`, with tools to list, search, read and ask across your
-meetings and to collect action items. It talks to the running app's backend. With the app installed:
+## Building
+
+```bash
+pnpm tauri build --bundles deb,rpm,appimage   # Linux
+pnpm tauri build --bundles nsis               # Windows (Git Bash)
+pnpm tauri build --bundles app,dmg            # macOS
+```
+
+Tauri first runs `scripts/build-all.sh`: it builds the web app, stages the backend sources and
+`uv.lock`, fetches the pinned `uv` (and on Windows and macOS ffmpeg) and builds the Rust sidecars.
+Bundles land in `src-tauri/target/release/bundle/`. Release builds, signing and smoke tests run in
+GitHub Actions (`.github/workflows/release.yml`).
+
+## Using it
+
+On first launch a short setup walks through your audio devices, the transcription engine, the summary
+model and optionally your Obsidian vault and calendar.
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl+R` | Start recording |
+| `Ctrl+S` | Stop recording and transcribe |
+| `Ctrl+K` | Ask your meetings |
+| `Ctrl+E` | Export to Obsidian |
+| `Ctrl+B` | Toggle the sidebar |
+
+From a desktop shortcut or a script: `mnemosyne --toggle`, `--start`, `--stop`, `--mark`, `--keyframe`.
+
+MCP (Claude Code, Claude Desktop or any MCP client), with the app installed on Linux:
 
 ```bash
 claude mcp add mnemosyne -- ~/.local/share/com.corpetty.mnemosyne/venv/bin/mnemosyne-mcp
 ```
 
-From a source checkout, use `uv run --directory /path/to/mnemosyne/backend mnemosyne-mcp` as the command.
-Set `MNEMOSYNE_URL` (default `http://127.0.0.1:8008`) and `MNEMOSYNE_TOKEN` for a remote backend in
-server mode, e.g. `claude mcp add mnemosyne -e MNEMOSYNE_URL=http://gpu-box:8008 -e MNEMOSYNE_TOKEN=... -- ...`.
-For Claude Desktop, add the same command under `mcpServers` in its config file.
-
-### Keyboard Shortcuts
-
-| Shortcut | Action |
-|----------|--------|
-| `Ctrl+R` | Start recording |
-| `Ctrl+S` | Stop recording & transcribe |
-| `Ctrl+E` | Export to Obsidian |
-| `Ctrl+K` | Ask your meetings |
-| `Ctrl+B` | Toggle sidebar |
-
-## Project Structure
-
-```
-mnemosyne/
-├── src/                          # SvelteKit frontend
-│   ├── lib/
-│   │   ├── components/           # Svelte 5 components
-│   │   ├── stores/               # Rune-based reactive stores
-│   │   ├── api/                  # Backend HTTP/WS client
-│   │   └── types/                # TypeScript types
-│   └── routes/                   # SPA page
-├── src-tauri/                    # Tauri v2 Rust shell
-│   ├── tauri.conf.json
-│   └── src/lib.rs                # Backend install (uv) + lifecycle
-├── backend/                      # Python FastAPI backend
-│   ├── pyproject.toml
-│   ├── main.py
-│   └── mnemosyne/
-│       ├── api/                  # FastAPI routes + WebSocket
-│       ├── audio/                # PipeWire capture + Opus encoding
-│       ├── transcription/        # Transcriber/Diarizer protocols, whisperx, parakeet, remote, pyannote
-│       ├── storage/              # SQLite session repository
-│       ├── jobs.py, events.py    # Background jobs + event bus
-│       ├── summarization/        # Ollama, vLLM, OpenAI, Anthropic providers
-│       ├── export/               # Obsidian markdown exporter
-│       ├── models/               # Pydantic data models
-│       ├── services/             # Session + model lifecycle
-│       └── config.py             # Environment configuration
-├── scripts/                      # Build and dev scripts
-│   ├── stage-backend.sh          # Copy backend source + lockfile into the bundle
-│   ├── fetch-uv.sh               # Download the pinned uv sidecar
-│   ├── build-all.sh              # Frontend + stage + fetch (Tauri beforeBuildCommand)
-│   └── package.sh                # pnpm tauri build wrapper
-└── data/                         # Runtime data (gitignored)
-    ├── mnemosyne.db              # SQLite: sessions, segments, recordings
-    └── recordings/               # Audio files (OGG/Opus), one per source + mixed
-```
-
-## Configuration
-
-All configuration is via environment variables in `backend/.env`:
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `HF_TOKEN` | | HuggingFace token for the pyannote diarizer (voice profiles work without it) |
-| `WHISPER_MODEL_SIZE` | `medium.en` | WhisperX model size (`base`, `small`, `medium`, `large-v2`, `large-v3`) |
-| `WHISPER_COMPUTE_TYPE` | `float16` | Compute type (`float16`, `int8`) |
-| `WHISPER_BATCH_SIZE` | `8` | Batch size for transcription (lower = less VRAM) |
-| `OLLAMA_URL` | `http://localhost:11434` | Ollama API endpoint |
-| `VLLM_URL` | `http://localhost:8000` | vLLM API endpoint |
-| `OPENAI_API_KEY` | (optional) | Enables OpenAI provider |
-| `ANTHROPIC_API_KEY` | (optional) | Enables Anthropic provider |
-| `OBSIDIAN_VAULT_PATH` | (optional) | Path to Obsidian vault for export |
-| `OBSIDIAN_SUBFOLDER` | `meetings/mnemosyne` | Subfolder within vault |
-
-## Building & Packaging
-
-### Development
-
-```bash
-pnpm tauri dev      # Starts Tauri + Vite + Python backend (all in one)
-pnpm check          # Frontend type check
-pnpm test:backend   # Backend tests (no GPU needed; ML is faked)
-pnpm lint:backend   # ruff
-pnpm test:e2e       # Browser tests (Playwright) against a demo-mode backend
-```
-
-Measure transcription quality with `mnemosyne-bench` (from `backend/`): word error rate,
-speaker accuracy and speed of the configured (or `--transcriber`/`--diarizer`) engine against a
-reference. `--synthetic` makes a two-voice test clip with espeak-ng; `--session <id>` uses a
-meeting you corrected in the app as the reference; `--audio x.wav --reference x.json|txt` any
-other pair.
-
-```bash
-cd backend && uv run mnemosyne-bench --synthetic --transcriber parakeet --diarizer pyannote
-```
-
-The browser tests need Chromium once: `pnpm exec playwright install chromium`. Demo mode
-(`MNEMOSYNE_DEMO=1`, see `backend/mnemosyne/demo.py`) is also handy for trying the UI with
-no models or LLM server: run `bash tests-e2e/start-backend.sh` and point the app at
-`http://127.0.0.1:8018` in Settings → Devices and people → Advanced → Connect to a backend by address.
-
-### Releases
-
-Pushing a `vX.Y.Z` tag builds the deb, rpm and AppImage in GitHub Actions and attaches them to a release
-(see `docs/development.md`). Download from the Releases page instead of building locally.
-From 0.5.0 on the app updates itself: it checks the latest release at start (and from
-Settings → Updates) and installs signed updates in place; deb and rpm installs ask for your
-password.
-
-### Build Distributable
-
-```bash
-bash scripts/package.sh                 # AppImage + deb + rpm
-bash scripts/package.sh --bundles deb   # just one
-```
-
-Tauri runs `scripts/build-all.sh` first, which builds the frontend, stages the backend source tree
-and lockfile into `src-tauri/resources/backend/`, and downloads the pinned `uv` release as a sidecar.
-Artifacts land in `src-tauri/target/release/bundle/`. Bundles are small (tens of MB): **no Python, no
-torch, no models are shipped**.
-
-### Flatpak
-
-Each release also has a `.flatpak` bundle (GNOME 50 runtime, which Flatpak fetches from Flathub):
-
-```bash
-flatpak install --user Mnemosyne_0.5.0_x86_64.flatpak
-flatpak run com.corpetty.mnemosyne
-```
-
-It records through the PipeWire socket and can read your home directory (for Obsidian vaults).
-Data lives in `~/.var/app/com.corpetty.mnemosyne/`. With an NVIDIA driver, Flatpak's matching
-`org.freedesktop.Platform.GL.nvidia-*` extension provides CUDA inside the sandbox and GPU support
-installs in the background after the first start, like the other builds. Build one yourself from a deb with
-`bash scripts/build-flatpak.sh <deb>`. The Flatpak does not update itself; install the new bundle.
-
-### First launch on a target machine
-
-The app installs its own backend into `~/.local/share/com.corpetty.mnemosyne/`:
-
-1. `uv sync` creates a venv with a managed Python 3.13, the API and the CPU engines (`onnx` extra):
-   about 0.4 GB, under a minute on a good connection, shown in the window. Later launches reuse it
-   until an update changes `uv.lock`.
-2. The backend starts from that venv and the setup wizard opens. Its last step downloads the
-   models your choices use, with progress, so the first recording starts at once: Parakeet int8
-   (0.67 GB), the CPU speaker models (45 MB) and the search model (0.13 GB). Session data lives in
-   `.../data/`, settings in `~/.config/mnemosyne/config.toml`.
-3. With an NVIDIA driver (`nvidia-smi` on the PATH, or a loadable `libcuda.so.1`), setup offers GPU
-   support (the `gpu` extra: torch, WhisperX, NeMo; about 7 GB), ticked by default. It installs in
-   the background, shown in the status bar, and the backend restarts by itself once nothing is
-   recording or running; untick it on a slow or metered connection and install it later from
-   Settings → Transcription. WhisperX's model (1.5 GB for medium.en) and Nemotron (0.2 GB) then
-   download on their first use.
-4. The built-in summary model is a separate, optional download (2.5 GB or 18.6 GB).
-
-The **offline AppImage** carries steps 1 and 2 (about 1.1 GB): it installs and transcribes with no
-network at all. GPU support and the built-in summary model still download when chosen.
-
-### System Requirements (Target Machine)
-
-- **PipeWire tools** (`pw-record`, `pw-dump`, `pw-cli`) and **ffmpeg**, declared as package dependencies (Fedora: `pipewire-utils`, `ffmpeg-free` or `ffmpeg`; Debian/Ubuntu: `pipewire-bin`, `ffmpeg`)
-- **NVIDIA drivers** if you want the GPU engines; CPU-only machines run Parakeet
-- Internet on first launch (not with the offline AppImage)
-
-## Obsidian Export Format
-
-Exported sessions produce markdown files with YAML frontmatter:
-
-```yaml
----
-title: "Session Name"
-date: 2026-02-18
-type: meeting-note
-source: mnemosyne
-participants: ["SPEAKER_00", "SPEAKER_01"]
-tags: [meeting, mnemosyne]
----
-```
-
-Followed by sections for Summary, Participants, Notes, and the full Transcript with timestamps.
-
-## Tech Stack
-
-- **Desktop shell:** [Tauri v2](https://v2.tauri.app/) (Rust)
-- **Frontend:** [SvelteKit](https://svelte.dev/) (Svelte 5 with runes), [Tailwind CSS 4](https://tailwindcss.com/)
-- **Backend:** [FastAPI](https://fastapi.tiangolo.com/) (Python 3.13 via uv)
-- **Transcription:** [WhisperX](https://github.com/m-bain/whisperX) (faster-whisper + pyannote 3.1)
-- **Summarization:** [Ollama](https://ollama.com/), [vLLM](https://docs.vllm.ai/), OpenAI, Anthropic
-- **Audio:** PipeWire (`pw-record`, `pw-dump`), ffmpeg (Opus encoding)
-
 ## Documentation
 
-- [Architecture](docs/architecture.md) — System overview, data flows, state management design
-- [API Reference](docs/api-reference.md) — Complete REST and WebSocket API documentation
-- [Development Guide](docs/development.md) — Setup, project structure, adding providers, building
-- [Troubleshooting](docs/troubleshooting.md) — Common issues and solutions
-- [Remote access](docs/remote-access.md) — Reach your meetings and pair phones from anywhere with Tailscale
-- [A team server](docs/team-server.md) — One machine for a group: everyone in their browser, signed in, with their own meetings
-
-## Status
-
-v3 (2026-09): background jobs and event stream, SQLite sessions, in-app settings, pluggable
-transcription engines (WhisperX, Parakeet ONNX, remote), pyannote community-1, live transcript while
-recording, and torch-free packaging (the app installs its backend with uv on first launch).
-
-## Support the project
-
-Mnemosyne is free and MIT-licensed, and it stays that way: no telemetry, no accounts, no cloud
-by default, and privacy features (encryption at rest, local-only mode, redaction, export) are never
-paywalled. If it saves you time, you can support development through
-[GitHub Sponsors](https://github.com/sponsors/corpetty).
+- [Windows](docs/windows.md) and [macOS](docs/macos.md) tester guides
+- [Architecture](docs/architecture.md), [API reference](docs/api-reference.md), [Development](docs/development.md)
+- [Video and key frames](docs/video.md), [Publishing](docs/publishing.md), [Guest notes](docs/guest-notes.md)
+- [Remote access](docs/remote-access.md), [Team server](docs/team-server.md), [Troubleshooting](docs/troubleshooting.md)
 
 ## License
 
-MIT
+MIT. Nadezhda is a modified version of Mnemosyne; the original copyright and license are kept in
+[LICENSE](LICENSE):
 
-Phonon-2, which Mnemosyne installs on request for English transcription, is by Fermion Research
-(model weights CC BY 4.0, derived from NVIDIA Parakeet TDT 0.6B v3; `fermion-research` package
-Apache-2.0). It is downloaded from PyPI and Hugging Face onto your machine, not shipped with the
-app.
+```
+Copyright (c) 2025 Corey Petty
+```
+
+Components installed on request keep their own licenses and are downloaded onto your machine, not
+shipped with the app:
+
+- Phonon-2 by Fermion Research (model weights CC BY 4.0, derived from NVIDIA Parakeet TDT 0.6B v3;
+  the `fermion-research` package Apache-2.0).
+- KittenTTS weights (narration voices) under the Stellon Labs Community License, accepted at install.
+- Speech, speaker and summary models under their authors' licenses (NVIDIA, pyannote, Qwen and others).
+
+The Windows and macOS builds ship an ffmpeg binary under its own license (GPL for the builds used),
+as a separate program.
