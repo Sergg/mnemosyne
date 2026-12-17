@@ -1,9 +1,10 @@
 """Calendar awareness from an iCalendar (ICS) feed or the desktop's calendars.
 
 Works with any provider's private/secret ICS address (Google, Fastmail, Proton,
-Outlook, Nextcloud), a local .ics file, or the calendars signed in to GNOME Online Accounts
-(desktop_calendar.py, for work calendars that cannot publish an ICS address), so there is no
-OAuth in the app. Recurring events are expanded with recurring-ical-events.
+Outlook, Nextcloud), a local .ics file, or the desktop's calendars for work calendars that cannot
+publish an ICS address: GNOME Online Accounts on Linux (desktop_calendar.py), classic Outlook on
+Windows (outlook_calendar.py). So there is no OAuth in the app. Recurring events are expanded
+with recurring-ical-events.
 """
 
 from __future__ import annotations
@@ -28,9 +29,9 @@ DESKTOP = "desktop:"  # source prefix: the desktop's calendars (desktop_calendar
 
 
 def desktop_supported() -> bool:
-    """The desktop's calendars come from GNOME Online Accounts over D-Bus: Linux only (not on
-    the Mac or Windows)."""
-    return sys.platform not in ("darwin", "win32")
+    """The desktop's calendars: GNOME Online Accounts over D-Bus on Linux, classic Outlook over
+    COM on Windows; none on the Mac."""
+    return sys.platform != "darwin"
 
 
 def calendar_source(settings) -> str:
@@ -109,6 +110,14 @@ def _person(addr) -> tuple[str | None, str | None]:
         return None, None
     name = str(params.get("CN", "")).strip().strip('"')
     email = str(addr).removeprefix("mailto:").removeprefix("MAILTO:").strip()
+    return name_and_email(name, email)
+
+
+def name_and_email(name: str, email: str) -> tuple[str | None, str | None]:
+    """A display name and email address from what a calendar gave: a name from the address
+    when there is no name (or the name is an address)."""
+    name = name.strip()
+    email = email.strip()
     email = email if "@" in email else None
     if name and "@" not in name:
         return name, email
@@ -174,7 +183,8 @@ class CalendarService:
         self.source = source.strip()
         self.refresh_seconds = refresh_seconds
         self._transport = transport
-        self._text: str | None = None
+        # The feed's text, or (Outlook on Windows) the events themselves.
+        self._text: str | list[CalendarEvent] | None = None
         self._fetched_at = 0.0
         self._lock = asyncio.Lock()
         self._refresh: asyncio.Task | None = None  # background refresh behind a stale read
@@ -184,7 +194,9 @@ class CalendarService:
     def configured(self) -> bool:
         return bool(self.source)
 
-    async def _load(self, force: bool = False, stale_ok: bool = False) -> str | None:
+    async def _load(
+        self, force: bool = False, stale_ok: bool = False
+    ) -> str | list[CalendarEvent] | None:
         if not self.configured:
             return None
         if stale_ok and not force and self._text is not None:
@@ -201,6 +213,8 @@ class CalendarService:
                 if src.startswith(DESKTOP):
                     from .desktop_calendar import read_events, window
 
+                    if sys.platform == "win32":
+                        from .outlook_calendar import read_events
                     uids = [u for u in src[len(DESKTOP) :].split(",") if u]
                     text = await asyncio.to_thread(read_events, uids, *window())
                     self._text, self._fetched_at, self.last_error = text, time.monotonic(), None
@@ -221,7 +235,8 @@ class CalendarService:
                 self._text, self._fetched_at, self.last_error = text, time.monotonic(), None
             except Exception as e:
                 # Keep serving the last good copy if there is one.
-                self.last_error = f"{type(e).__name__}: {e}"
+                plain = type(e).__name__ == "OutlookUnavailable"  # already says what to do
+                self.last_error = str(e) if plain else f"{type(e).__name__}: {e}"
                 logger.warning("Calendar fetch failed: %s", self.last_error)
                 if self._text is None:
                     return None
@@ -233,6 +248,8 @@ class CalendarService:
         text = await self._load(force, stale_ok)
         if text is None:
             return []
+        if isinstance(text, list):  # Outlook: already events, for the whole window
+            return [e for e in text if e.end > start and e.start < end]
         try:
             return parse_events(text, start, end)
         except Exception as e:

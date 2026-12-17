@@ -5,12 +5,16 @@ For work calendars that cannot publish an ICS address: sign in once in GNOME Set
 Accounts with Calendar turned on, and Mnemosyne reads those events locally. No OAuth app, no
 keys. Talks D-Bus with jeepney (pure Python); on desktops without evolution-data-server it
 simply finds no calendars.
+
+Windows has its own reader, classic Outlook over COM (outlook_calendar.py); `list_calendars`
+hands over to it there, and CalendarService calls its `read_events`.
 """
 
 from __future__ import annotations
 
 import configparser
 import logging
+import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -93,6 +97,10 @@ def _sources(bus: _Bus) -> dict[str, configparser.ConfigParser]:
 
 def list_calendars(bus: _Bus | None = None) -> list[DesktopCalendar]:
     """Enabled calendars, named with their account."""
+    if bus is None and sys.platform == "win32":
+        from .outlook_calendar import list_calendars as outlook_calendars
+
+        return outlook_calendars()
     own = bus is None
     bus = bus or _Bus.open()
     try:
