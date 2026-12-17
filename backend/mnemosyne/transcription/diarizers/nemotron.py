@@ -148,15 +148,21 @@ class NemotronDiarizer:
         return DiarizationResult(turns=turns, embeddings=embeddings, space=space)
 
     def _whole(self, pcm: np.ndarray) -> list[str]:
+        from .nemotron_stream import needs_sdpa, sdpa_attention
+
         try:
             import torch
 
             no_grad = torch.inference_mode()
         except ImportError:  # only in tests with a stand-in model (NeMo needs torch)
             no_grad = contextlib.nullcontext()
-        with no_grad:
+        # No Triton (Windows): NeMo's compiled FlexAttention cannot run, SDPA computes the same.
+        attention = sdpa_attention() if needs_sdpa() else contextlib.nullcontext()
+        with no_grad, attention:
+            # num_workers=0: the audio is already in memory, and a DataLoader worker would be a
+            # spawned process on Windows and a Mac (NeMo only forces 0 itself for CUDA).
             segments = self._model.diarize(
-                audio=[pcm], sample_rate=RATE, batch_size=1, verbose=False
+                audio=[pcm], sample_rate=RATE, batch_size=1, num_workers=0, verbose=False
             )
         return segments[0]
 

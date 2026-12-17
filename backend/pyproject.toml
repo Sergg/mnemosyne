@@ -40,9 +40,9 @@ gpu = [
     "torch==2.8.0",
     "torchaudio==2.8.0",
     "whisperx>=3.8.1,<4",
-    # NeMo does not support Windows (the Nemotron diarizer is Linux and Mac only there; the
-    # registry never picks it on Windows). torch's cu128 index has win_amd64 wheels.
-    "nemo-toolkit[asr]; sys_platform != 'win32'",
+    # Windows too: NeMo's tree has win_amd64 wheels except triton and nvidia-* (torch's
+    # Linux-only deps) and antlr4 (pure-Python sdist). torch's cu128 index has win_amd64 wheels.
+    "nemo-toolkit[asr]",
 ]
 # Parakeet via ONNX Runtime (CPU). No torch. Add onnxruntime-gpu yourself for CUDA.
 onnx = [

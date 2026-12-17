@@ -7,7 +7,6 @@ imports torch.
 from __future__ import annotations
 
 import functools
-import sys
 
 from ..config import Settings
 from .composed import ComposedEngine
@@ -67,10 +66,7 @@ def resolve_live_transcriber(settings: Settings) -> str:
 
 
 def phonon_available(settings: Settings) -> bool:
-    """Fermion's `phonon` program is installed (transcribers/phonon.py; not auto: English only).
-    Never on Windows (not offered there yet: services/phonon_install.py `supported`)."""
-    if sys.platform == "win32":
-        return False
+    """Fermion's `phonon` program is installed (transcribers/phonon.py; not auto: English only)."""
     from .transcribers.phonon import find_phonon
 
     return find_phonon(settings.phonon_command, settings.data_dir / "phonon") is not None
@@ -134,10 +130,9 @@ def build_live_transcriber(settings: Settings) -> Transcriber:
 
 
 def nemotron_available() -> bool:
-    """NeMo is installed (the gpu extra) and torch sees a CUDA GPU. Never on Windows: NeMo does
-    not support it (the gpu extra leaves it out there), so nothing tries to import it."""
-    if sys.platform == "win32":
-        return False
+    """NeMo is installed (the gpu extra) and torch sees a CUDA GPU. Windows too: there is no
+    Triton, so the diarizers keep NeMo's attention off torch.compile (nemotron_stream.py
+    `sdpa_attention`, `needs_sdpa`)."""
     import importlib.util
 
     try:

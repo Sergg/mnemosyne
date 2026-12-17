@@ -2,11 +2,17 @@ name: GPU extra
 
 # The desktop app installs the backend's `gpu` extra (torch, WhisperX, pyannote, NeMo) on
 # machines with an NVIDIA driver, at first launch. Install it here from a cold cache, without a
-# GPU, and import everything (scripts/check-gpu-extra.py). Called by the Release workflow too.
+# GPU, and import everything (scripts/check-gpu-extra.py), on Linux and on Windows. Called by the
+# Release workflow too (both jobs are its prerequisite).
 on:
   push:
     branches: [main]
-    paths: ["backend/pyproject.toml", "backend/uv.lock", "scripts/check-gpu-extra.py"]
+    paths:
+      - backend/pyproject.toml
+      - backend/uv.lock
+      - scripts/check-gpu-extra.py
+      - backend/mnemosyne/transcription/diarizers/nemotron*.py
+      - .github/workflows/gpu-extra.yml
   schedule:
     - cron: "17 6 * * 1" # weekly: upstream wheels and the NeMo tarball can disappear
   workflow_dispatch:
@@ -30,6 +36,41 @@ jobs:
       - name: Sync like the app does (base + onnx + gpu)
         working-directory: backend
         run: uv sync --locked --extra gpu --extra onnx
+      - name: Import and build every engine
+        working-directory: backend
+        env:
+          MNEMOSYNE_DATA_DIR: ${{ runner.temp }}/data
+          MNEMOSYNE_CONFIG_FILE: ${{ runner.temp }}/config.toml
+        run: uv run --no-sync python ../scripts/check-gpu-extra.py
+
+  windows:
+    name: Install and import the gpu extra (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      # As the shell starts the backend (no cp1252 for open() without encoding=).
+      PYTHONUTF8: "1"
+      # The release venv is %LOCALAPPDATA%\Mn\venv (src-tauri/src/procs.rs `install_root`):
+      # torch's and NeMo's trees come close to MAX_PATH, so a short root here too.
+      UV_PROJECT_ENVIRONMENT: 'C:\v'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.2.0 # no cache on purpose: a cold install like a user's
+      - name: Sync like the app does (base + onnx + gpu)
+        working-directory: backend
+        run: uv sync --frozen --extra gpu --extra onnx
+      # A user's venv root is ~35 characters longer than C:\v plus their user name, and Windows
+      # without LongPathsEnabled (needs an admin) stops at 260. Warn when a file gets close.
+      - name: Longest path in the venv
+        run: |
+          longest="$(cd /c/v && find . -type f | awk '{ print length($0) - 2, $0 }' | sort -n | tail -1)"
+          echo "longest relative path: $longest"
+          if [ "${longest%% *}" -gt 190 ]; then
+            echo "::warning::a venv file path is ${longest%% *} characters below the venv root: near MAX_PATH under %LOCALAPPDATA%\\Mn\\venv"
+          fi
       - name: Import and build every engine
         working-directory: backend
         env:

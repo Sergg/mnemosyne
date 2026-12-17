@@ -48,8 +48,9 @@ class FakeModel:
         self.lines = lines
         self.calls = []
 
-    def diarize(self, audio, sample_rate, batch_size, verbose):
+    def diarize(self, audio, sample_rate, batch_size, verbose, num_workers=1):
         self.calls.append((len(audio[0]), sample_rate))
+        self.workers = num_workers
         return [self.lines]
 
 
@@ -147,7 +148,7 @@ class OutOfMemoryError(Exception):
 
 
 class OomModel(FakeModel):
-    def diarize(self, audio, sample_rate, batch_size, verbose):
+    def diarize(self, audio, sample_rate, batch_size, verbose, num_workers=1):
         self.calls.append((len(audio[0]), sample_rate))
         raise OutOfMemoryError("CUDA out of memory. Tried to allocate 2.49 GiB")
 
@@ -188,6 +189,62 @@ async def test_short_recordings_take_the_whole_file_pass(chunks):
     assert [t.speaker for t in result.turns] == ["SPEAKER_00"]
 
 
+@pytest.fixture
+def attention(monkeypatch):
+    """Records whether the whole-file pass ran inside `sdpa_attention()`."""
+    import contextlib
+
+    from mnemosyne.transcription.diarizers import nemotron_stream
+
+    state = {"inside": False, "seen": []}
+
+    @contextlib.contextmanager
+    def fake_sdpa():
+        state["inside"] = True
+        try:
+            yield
+        finally:
+            state["inside"] = False
+
+    monkeypatch.setattr(nemotron_stream, "sdpa_attention", fake_sdpa)
+
+    class Model(FakeModel):
+        def diarize(self, *a, **k):
+            state["seen"].append(state["inside"])
+            return super().diarize(*a, **k)
+
+    state["model"] = Model(["0.0 1.0 speaker_0"])
+    return state
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("no_triton", [True, False])
+async def test_whole_file_pass_takes_sdpa_without_triton(chunks, attention, monkeypatch, no_triton):
+    from mnemosyne.transcription.diarizers import nemotron_stream
+
+    monkeypatch.setattr(nemotron_stream, "needs_sdpa", lambda: no_triton)
+    diarizer = NemotronDiarizer()
+    diarizer._model = attention["model"]
+    await diarizer.diarize_pcm(np.zeros(RATE, dtype=np.float32), RATE)
+    assert attention["seen"] == [no_triton]
+    assert diarizer._model.workers == 0  # no DataLoader worker process (spawned on Windows)
+
+
+@pytest.mark.parametrize(
+    "found, expected",
+    [({"nemo"}, True), ({"nemo", "triton"}, False), ({"triton"}, False), (set(), False)],
+)
+def test_needs_sdpa_when_nemo_has_no_triton(monkeypatch, found, expected):
+    import importlib.util
+
+    from mnemosyne.transcription.diarizers.nemotron_stream import needs_sdpa
+
+    monkeypatch.setattr(
+        importlib.util, "find_spec", lambda name, *a: object() if name in found else None
+    )
+    assert needs_sdpa() is expected
+
+
 @pytest.mark.anyio
 async def test_out_of_gpu_memory_falls_back_to_chunks(chunks):
     diarizer = NemotronDiarizer()
@@ -200,7 +257,7 @@ async def test_out_of_gpu_memory_falls_back_to_chunks(chunks):
 @pytest.mark.anyio
 async def test_other_failures_are_not_retried_in_chunks(chunks):
     class Broken(FakeModel):
-        def diarize(self, audio, sample_rate, batch_size, verbose):
+        def diarize(self, audio, sample_rate, batch_size, verbose, num_workers=1):
             raise RuntimeError("bad audio")
 
     diarizer = NemotronDiarizer()

@@ -20,6 +20,8 @@ threads (`sdpa_attention`): the speaker cache and FIFO grow chunk by chunk, so e
 has a new sequence length to compile for, and on Turing (RTX 20xx) Triton picks a kernel that
 needs more shared memory than the GPU has. Nemotron uses RoPE (no score_mod), so SDPA computes
 the same thing: 22 ms per 0.72 s chunk on an RTX 2080 Ti, against 73 ms for eager FlexAttention.
+Without Triton (Windows, Linux on ARM) NeMo's compiled FlexAttention cannot run at all, so the
+offline whole-file pass takes SDPA there too (`needs_sdpa`).
 """
 
 from __future__ import annotations
@@ -304,6 +306,15 @@ def sdpa_attention():
     finally:
         _local.sdpa = False
         _local.mask = None
+
+
+def needs_sdpa() -> bool:
+    """NeMo is there but Triton is not (no Windows wheels; torch only pulls it on x86-64 Linux):
+    NeMo's CUDA attention is `torch.compile(flex_attention)`, which needs Triton, so the offline
+    pass must run inside `sdpa_attention()` too."""
+    from importlib.util import find_spec
+
+    return find_spec("triton") is None and find_spec("nemo") is not None
 
 
 class NemotronStreamModel:
