@@ -251,26 +251,58 @@ def test_cloudflared_for_windows(monkeypatch):
     assert tunnel.cloudflared_download() is None
 
 
-def test_no_desktop_calendar_on_windows(windows):
+def test_desktop_calendar_is_outlook_on_windows(windows):
     from mnemosyne.services.calendar_service import calendar_source, desktop_supported
 
-    assert desktop_supported() is False
+    assert desktop_supported() is True  # classic Outlook (services/outlook_calendar.py)
     settings = SimpleNamespace(calendar_source="desktop", calendar_desktop_calendars="")
-    assert calendar_source(settings) == ""
+    assert calendar_source(settings) == "desktop:"
 
 
-def test_phonon_and_voices_are_not_offered_on_windows(windows, client, ctx, tmp_path):
+def test_phonon_and_voices_install_on_windows_x64(windows, client, monkeypatch, tmp_path):
+    """Windows x64: the Windows pins (CPU torch from PyTorch's index, as Linux; CUDA with an
+    NVIDIA driver for the voices) and the venv's Scripts folder."""
+    from mnemosyne.services import phonon_install, tts_install
+    from mnemosyne.synthesis.workers import python_of
+    from mnemosyne.transcription.transcribers import phonon
+
+    monkeypatch.setattr("platform.machine", lambda: "AMD64")
+    monkeypatch.setattr(tts_install, "uv_binary", lambda: "uv.exe")
+    assert phonon_install.supported() is True
+    assert phonon_install.requirements() == phonon_install.WINDOWS_REQUIREMENTS
+    home = tmp_path / "phonon"
+    assert phonon.managed_program(home) == home / "venv" / "Scripts" / "phonon.exe"
+    assert phonon.venv_program(home / "venv", "python").name == "python.exe"
+
+    assert tts_install.supported() is True
+    assert python_of(tmp_path) == tmp_path / "venv" / "Scripts" / "python.exe"
+    for spec in tts_install.ENGINES.values():
+        monkeypatch.setattr(tts_install, "has_nvidia", lambda: False)
+        assert tts_install.platform(spec) == "windows"
+        monkeypatch.setattr(tts_install, "has_nvidia", lambda: True)
+        assert tts_install.platform(spec) == "windows-cuda"
+        for plat in ("windows", "windows-cuda"):
+            assert spec.requirements(plat).is_file()
+            assert tts_install.TORCH_INDEX[plat].startswith("https://download.pytorch.org/whl/")
+
+    engine = client.get("/api/voices/engine").json()
+    assert engine["supported"] is True and engine["installable"] is True
+
+
+def test_phonon_and_voices_not_on_windows_on_arm(windows, client, monkeypatch, tmp_path):
+    """Their pins are win_amd64 wheels: nothing to install on an Arm PC."""
     import asyncio
 
     from mnemosyne.services import phonon_install, tts_install
 
+    monkeypatch.setattr("platform.machine", lambda: "ARM64")
     assert phonon_install.supported() is False
     assert phonon_install.installed(tmp_path) is False
-    with pytest.raises(RuntimeError, match="not available on Windows"):
+    with pytest.raises(RuntimeError, match="64-bit Intel or AMD"):
         asyncio.run(phonon_install.install(tmp_path, lambda m, f: None, uv="uv"))
     spec = next(iter(tts_install.ENGINES.values()))
     assert tts_install.installed(spec, tmp_path) is False
-    with pytest.raises(RuntimeError, match="not available on Windows"):
+    with pytest.raises(RuntimeError, match="64-bit Intel or AMD"):
         asyncio.run(tts_install.install(spec, tmp_path, lambda m, f: None, True, uv="uv"))
 
     assert client.post("/api/system/phonon").status_code == 409
@@ -280,23 +312,55 @@ def test_phonon_and_voices_are_not_offered_on_windows(windows, client, ctx, tmp_
     assert client.post("/api/voices/engine", json=body).status_code == 409
 
 
-def test_auto_never_picks_nemotron_or_phonon_on_windows(windows, monkeypatch, settings):
+def test_nemotron_on_windows_under_the_linux_conditions(windows, monkeypatch, settings):
+    """No Windows short-circuit: NeMo importable and CUDA working pick Nemotron, as on Linux."""
+    import importlib.util
+    import types
+
+    from mnemosyne.transcription import registry
+
+    cuda = {"ok": True}
+    torch = types.SimpleNamespace(cuda=types.SimpleNamespace(is_available=lambda: cuda["ok"]))
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    real = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util, "find_spec", lambda name, *a: object() if name == "nemo" else real(name, *a)
+    )
+    assert registry.nemotron_available() is True
+    assert registry.resolve_diarizer(settings) == "nemotron"
+    assert registry.resolve_live_diarizer(settings) == "streaming"
+
+    cuda["ok"] = False  # no NVIDIA GPU: never Nemotron
+    assert registry.nemotron_available() is False
+    assert registry.resolve_diarizer(settings) != "nemotron"
+    assert registry.resolve_live_diarizer(settings) == "clustering"
+
+
+def test_nemotron_needs_nemo_on_windows(windows, monkeypatch):
     import importlib.util
 
     from mnemosyne.transcription import registry
 
-    asked = []
     real = importlib.util.find_spec
     monkeypatch.setattr(
-        importlib.util, "find_spec", lambda name, *a: asked.append(name) or real(name, *a)
+        importlib.util, "find_spec", lambda name, *a: None if name == "nemo" else real(name, *a)
     )
     assert registry.nemotron_available() is False
-    assert registry.phonon_available(settings) is False
-    assert "nemo" not in asked
+
+
+def test_phonon_is_looked_for_on_windows(windows, monkeypatch, settings):
+    """No Windows short-circuit: an installed `phonon` is picked for English, as elsewhere."""
+    from mnemosyne.transcription import registry
+    from mnemosyne.transcription.transcribers import phonon
+
+    found = {"path": "C:/phonon/Scripts/phonon.exe"}
+    monkeypatch.setattr(phonon, "find_phonon", lambda command, home: found["path"])
     settings.language = "en"
+    assert registry.phonon_available(settings) is True
+    assert registry.resolve_transcriber(settings) == "phonon"
+    found["path"] = None
+    assert registry.phonon_available(settings) is False
     assert registry.resolve_transcriber(settings) != "phonon"
-    assert registry.resolve_diarizer(settings) != "nemotron"
-    assert registry.resolve_live_diarizer(settings) == "clustering"
 
 
 def test_database_encryption_unavailable_without_sqlcipher(windows, client, monkeypatch):

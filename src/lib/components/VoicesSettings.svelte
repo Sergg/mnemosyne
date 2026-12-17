@@ -85,7 +85,7 @@
 
 {#if engine && engine.supported === false}
 	<p class="rounded border border-gray-800 bg-gray-900 px-3 py-2 text-sm text-gray-400">
-		Narration voices are not available on Windows yet.
+		Narration voices are not available on this computer.
 	</p>
 {:else}
 <div class="space-y-4">

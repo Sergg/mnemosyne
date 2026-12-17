@@ -67,7 +67,7 @@
 	let settings = $state<SettingsResponse | null>(null);
 	// What the engines set to Automatic resolve to on this machine (for the hint beside them).
 	let system = $state<SystemInfo | null>(null);
-	// The desktop's calendars come from GNOME Online Accounts: not on the Mac or Windows.
+	// Desktop calendars: GNOME Online Accounts on Linux, classic Outlook on Windows; not on the Mac.
 	const calendarSources = $derived(
 		[['off', 'No calendar'], ['desktop', "This computer's calendars"], ['ics', 'Private ICS address']].filter(
 			([value]) => !(value === 'desktop' && !desktopCalendarHere(system))
@@ -467,7 +467,7 @@
 		voices = await listSpeakers();
 	}
 
-	const ALL_TABS = [
+	const TABS = [
 		{ id: 'general', label: 'General' },
 		{ id: 'recording', label: 'Recording' },
 		{ id: 'transcription', label: 'Transcription' },
@@ -476,8 +476,6 @@
 		{ id: 'voices', label: 'Voices' },
 		{ id: 'devices', label: 'Devices and people' }
 	] as const;
-	// Narration voices are not offered on Windows yet (services/tts_install.py `supported`).
-	const TABS = $derived(ALL_TABS.filter((t) => t.id !== 'voices' || !onWindows(system)));
 	const tab = $derived(uiState.settingsTab);
 
 	const inputClass =
@@ -625,9 +623,7 @@
 						<select bind:value={form.live_transcriber} disabled={locked('live_transcriber')} class={inputClass}>
 							<option value="auto">Automatic (Phonon-2 for English when installed, else Parakeet)</option>
 							<option value="parakeet">Parakeet (ONNX, CPU)</option>
-							{#if !onWindows(system) || form.live_transcriber === 'phonon'}
-								<option value="phonon">Phonon-2 (English only, CPU, needs phonon installed)</option>
-							{/if}
+							<option value="phonon">Phonon-2 (English only, CPU, needs phonon installed)</option>
 							<option value="remote">Remote server</option>
 							<option value="whisperx">WhisperX (GPU, competes with final jobs)</option>
 						</select>
@@ -647,9 +643,7 @@
 						<span class={labelClass}>Live speaker labels</span>
 						<select bind:value={form.live_diarizer} disabled={locked('live_diarizer') || !form.live_diarization} class={inputClass}>
 							<option value="auto">Automatic: Nemotron streaming on NVIDIA, else voice clustering</option>
-							{#if !onWindows(system) || form.live_diarizer === 'streaming'}
-								<option value="streaming">Nemotron streaming (NVIDIA GPU, needs NeMo)</option>
-							{/if}
+							<option value="streaming">Nemotron streaming (NVIDIA GPU, needs NeMo)</option>
 							<option value="clustering">Voice clustering</option>
 						</select>
 					</label>
@@ -661,9 +655,7 @@
 						<span class={labelClass}>Correct voice-clustering labels every 30 s with the full diarizer</span>
 						<select bind:value={form.live_rediarize} disabled={locked('live_rediarize') || !form.live_diarization || form.live_diarizer === 'streaming'} class={inputClass}>
 							<option value="auto">When the diarizer is Nemotron (recommended)</option>
-							{#if !onWindows(system) || form.live_rediarize === 'nemotron'}
-								<option value="nemotron">Always with Nemotron (needs NeMo)</option>
-							{/if}
+							<option value="nemotron">Always with Nemotron (needs NeMo)</option>
 							<option value="off">Off</option>
 						</select>
 					</label>
@@ -722,9 +714,15 @@
 					{#if form.calendar_source === 'desktop'}
 						<div class="col-span-2 space-y-2">
 							<p class="text-xs text-gray-500">
-								Work calendars that cannot share an ICS address (Google Workspace, Microsoft 365): add the account in
-								<strong class="text-gray-400">GNOME Settings → Online Accounts</strong> with Calendar turned on, and it shows up
-								here. Nothing is signed in to from Mnemosyne itself. Leave all unticked to use every calendar.
+								{#if onWindows(system)}
+									Reads the calendars of the <strong class="text-gray-400">classic Outlook</strong> app on this computer (it may start
+									Outlook in the background). The new Outlook cannot be read: use an ICS address there. Leave all unticked to use the
+									default calendar.
+								{:else}
+									Work calendars that cannot share an ICS address (Google Workspace, Microsoft 365): add the account in
+									<strong class="text-gray-400">GNOME Settings → Online Accounts</strong> with Calendar turned on, and it shows up
+									here. Nothing is signed in to from Mnemosyne itself. Leave all unticked to use every calendar.
+								{/if}
 							</p>
 							{#if desktopCalendars === null}
 								<p class="text-xs text-gray-500">Looking for calendars…</p>
@@ -872,9 +870,7 @@
 							<option value="auto">Automatic (Phonon-2 for English when installed, else WhisperX on a GPU, else Parakeet)</option>
 							<option value="whisperx">WhisperX (GPU, torch)</option>
 							<option value="parakeet">Parakeet TDT (ONNX, CPU/GPU)</option>
-							{#if !onWindows(system) || form.transcriber === 'phonon'}
-								<option value="phonon">Phonon-2 (English only, CPU, needs phonon installed)</option>
-							{/if}
+							<option value="phonon">Phonon-2 (English only, CPU, needs phonon installed)</option>
 							<option value="remote">Remote OpenAI-compatible server</option>
 						</select>
 						{#if form.transcriber === 'auto' && system}
@@ -885,9 +881,7 @@
 						<span class={labelClass}>Diarizer</span>
 						<select bind:value={form.diarizer} disabled={locked('diarizer')} class={inputClass}>
 							<option value="auto">Automatic (Nemotron on an NVIDIA GPU, else pyannote with a token, else ONNX on the CPU)</option>
-							{#if !onWindows(system) || form.diarizer === 'nemotron'}
-								<option value="nemotron">Nemotron (NVIDIA GPU, NeMo)</option>
-							{/if}
+							<option value="nemotron">Nemotron (NVIDIA GPU, NeMo)</option>
 							<option value="pyannote">pyannote (GPU, torch)</option>
 							<option value="onnx">On the CPU (ONNX)</option>
 							<option value="none">None (single speaker)</option>

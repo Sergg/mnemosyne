@@ -44,6 +44,15 @@ default is set and its source is remembered; otherwise they record audio only.
   Mnemosyne" and the audio goes on. Restart Mnemosyne after allowing it.
 - All monitors are placed side by side at the same height, not by their real arrangement.
 
+### Windows
+
+- A window, one monitor or all monitors. Monitors come from ffmpeg's `ddagrab` (Desktop Duplication), a window from
+  `gfxcapture` (Windows.Graphics.Capture, ffmpeg 8.1+); no permission prompt. Before a recording you can pick the window
+  from the list of open ones; otherwise the remembered window (its program and title) or the frontmost one that is not
+  Mnemosyne is recorded. The canvas keeps the window's starting size: a resized window is scaled into it. A minimized
+  window repeats its last picture; a closed one ends the video (the audio goes on).
+- Encoders: NVIDIA (NVENC), Intel (Quick Sync), AMD (AMF), then x264, each tried with a few black frames first.
+
 ## A video file of the call
 
 Recorded the call in Zoom, Meet or OBS too? Open the meeting, Transcript tab: **Attach a video of this call…**

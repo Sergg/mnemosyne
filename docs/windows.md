@@ -49,15 +49,25 @@ the privacy setting first: Copy diagnostics (Settings → About) says when Windo
   crash. On Windows 11 the system audio is taken from all apps but Mnemosyne itself and follows you when you
   switch to a headset; on Windows 10 it is taken from the default output device and re-opened when the
   default changes (a short silence at the switch).
-- Transcription on the CPU with Parakeet, speakers with the onnx diarizer and voice profiles. With an NVIDIA
-  GPU, the GPU support offered in setup adds WhisperX and pyannote (no Nemotron on Windows).
+- Transcription on the CPU with Parakeet, or Phonon-2 for English (installed on demand, CPU), speakers with
+  the onnx diarizer and voice profiles. With an NVIDIA GPU, the GPU support offered in setup adds WhisperX,
+  pyannote and Nemotron (live speakers included; attention runs through PyTorch's SDPA, there is no Triton on
+  Windows).
+- Echo cancellation: Windows' own Voice Capture DSP on the recorded microphone (also suppresses noise),
+  like Apple's voice processing on a Mac. How well it works depends on the sound card's driver: test with
+  speakers, not headphones.
+- Narration voices (Qwen3-TTS, KittenTTS), installed on demand; CUDA when an NVIDIA GPU answers.
 - Summaries: cloud providers, Ollama, a server on your network, the built-in model.
-- Screen video of one monitor or all monitors, key frames.
+- Screen video of one window (Windows.Graphics.Capture through ffmpeg's `gfxcapture`; Windows 10 may draw a
+  yellow border around it), one monitor or all monitors, key frames.
 - Obsidian, Google Drive, projects, library sync and remote access with your other computers.
+- Calendar: "This computer's calendars" reads classic Outlook (each mailbox's default calendar, through
+  Outlook's COM interface; Outlook is started for the read and closed again if it was not running). The new
+  Outlook has no such interface: use a private ICS link there.
 
-Not on Windows yet: echo cancellation (use headphones), noise suppression, recording one window, the desktop
-calendar (an ICS link works), Phonon-2, narration voices, and encryption at rest (the database cannot be
-encrypted on Windows yet, so the whole setting is off there; BitLocker protects the disk meanwhile).
+Not on Windows yet: separate noise suppression (DeepFilterNet; the echo canceller's own suppression is
+there), Windows on Arm for Phonon-2 and narration voices, and encryption at rest (the database cannot be encrypted on Windows yet, so the whole
+setting is off there; BitLocker protects the disk meanwhile).
 
 ## Checklist for each build
 

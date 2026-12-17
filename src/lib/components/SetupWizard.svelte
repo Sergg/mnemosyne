@@ -147,7 +147,7 @@
 				? 'Uses pyannote with your Hugging Face token.'
 				: system?.onnx_diarizer
 					? 'Uses small models on the CPU (about 75 MB, downloaded the first time it runs); no account needed, and voices are recognised across meetings.' +
-						(onWindows(system) || onMac(system) ? '' : ' With an NVIDIA GPU, Nemotron is used instead.')
+						(onMac(system) ? '' : ' With an NVIDIA GPU, Nemotron is used instead.')
 					: 'Not available on this install: lines are labelled by channel (you vs. everyone else).'
 	);
 
@@ -438,12 +438,12 @@
 				<select bind:value={calendarSource} class={input} aria-label="Calendar source">
 					<option value="off">No calendar</option>
 					{#if desktopCalendarHere(system)}
-						<option value="desktop">This computer's calendars (GNOME Online Accounts)</option>
+						<option value="desktop">This computer's calendars ({onWindows(system) ? 'classic Outlook' : 'GNOME Online Accounts'})</option>
 					{/if}
 					<option value="ics">A private ICS address</option>
 				</select>
 				{#if calendarSource === 'desktop'}
-					<span class="block text-xs text-gray-500">For work calendars that cannot share an ICS address: add the account in GNOME Settings → Online Accounts with Calendar on. Pick calendars later in Settings → Recording.</span>
+					<span class="block text-xs text-gray-500">{onWindows(system) ? 'Reads the calendars of the classic Outlook app on this computer (the new Outlook cannot be read: use an ICS address there).' : 'For work calendars that cannot share an ICS address: add the account in GNOME Settings → Online Accounts with Calendar on.'} Pick calendars later in Settings → Recording.</span>
 				{:else if calendarSource === 'ics'}
 					<input type="password" bind:value={calendarUrl} placeholder="https://calendar.google.com/…/basic.ics" class={input} aria-label="Calendar ICS address" />
 				{/if}

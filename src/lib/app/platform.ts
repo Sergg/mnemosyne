@@ -11,5 +11,5 @@ export const onMac = (system: Platformed): boolean => !!system?.platform.startsW
 
 export const onWindows = (system: Platformed): boolean => !!system?.platform.startsWith('Windows');
 
-/** The desktop's calendars come from GNOME Online Accounts: Linux only. */
-export const desktopCalendarHere = (system: Platformed): boolean => !onMac(system) && !onWindows(system);
+/** The desktop's calendars: GNOME Online Accounts on Linux, classic Outlook on Windows. Not on the Mac. */
+export const desktopCalendarHere = (system: Platformed): boolean => !onMac(system);

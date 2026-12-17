@@ -908,9 +908,12 @@ never `send_signal`/`killpg`, and `procs.no_window_kwargs()` so no console flash
 `POST /api/system/shutdown` (LOCAL_PATHS, desktop shell only), then the event, then a tree kill after 10 s. Recording: the capture
 sidecar's WASAPI backend (process loopback excluding its own tree; on builds without it, default-output loopback reopened on a
 device change with silence for the gap). File renames that may hit an open file go through `fsutil.replace_retry`; names from titles
-through `fsutil.safe_filename` (Windows rules on every OS so synced vaults match). Not on Windows: Nemotron, noise suppression, echo
-cancellation, one-window video, desktop calendar, Phonon, narration voices, encryption at rest (no sqlcipher3 wheel). CI job `windows`
-and smoke-windows.yml (Release prerequisite).
+through `fsutil.safe_filename` (Windows rules on every OS so synced vaults match). Echo cancellation = the Voice Capture DSP in the
+sidecar (`--voice-processing`, as the Mac); Nemotron through SDPA (no Triton: `nemotron_stream.needs_sdpa`); Phonon and narration voices
+from `*-windows*.txt` pins (x64 only), Phonon's server in a kill-on-close job object; one-window video through ffmpeg `gfxcapture`
+(screen/win_windows.py, `VideoSources.windows`); desktop calendar = classic Outlook over COM from PowerShell
+(services/outlook_calendar.py). Not on Windows: DeepFilterNet noise suppression, encryption at rest (no sqlcipher3 wheel). CI: job
+`windows`, Windows legs in gpu-extra.yml and phonon.yml, smoke-windows.yml (Release prerequisite).
 
 Candidates next: offline installer (pre-seeded uv cache). Flathub is on hold (Corey, 2026-09-29).
 

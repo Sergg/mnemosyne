@@ -13305,6 +13305,11 @@ export interface components {
             displays: components["schemas"]["VideoDisplay"][];
             /** Portal */
             portal: boolean;
+            /**
+             * Windows
+             * @default []
+             */
+            windows: components["schemas"]["VideoDisplay"][];
         };
         /** VideoState */
         VideoState: {
