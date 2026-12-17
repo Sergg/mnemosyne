@@ -77,6 +77,7 @@ LOCAL_PATHS = {
     "/api/system/shutdown",
     "/api/audio/virtual-mic",
     "/api/gdrive/callback",  # Google's sign-in sends the browser back here (services/gdrive.py)
+    "/api/gcal/callback",  # the same for Google Calendar's sign-in (services/google_calendar.py)
 }
 # Where an older link sidecar connected from (before the tunnel listener): still tunnelled.
 TUNNEL_CLIENTS = {"127.0.0.2"}

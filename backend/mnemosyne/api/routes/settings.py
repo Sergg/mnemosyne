@@ -90,6 +90,7 @@ PERSONAL_SETTINGS = frozenset(
         "calendar_source",
         "calendar_ics_url",
         "calendar_desktop_calendars",
+        "calendar_google_calendars",
         # where the owner's backups go, the bundled web app
         "backup_dir",
         "web_dir",

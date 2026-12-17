@@ -22,6 +22,8 @@ import type {
   RestoreResponse,
   Ask,
   DesktopCalendar,
+  GoogleCalendar,
+  GoogleCalendarStatus,
   EncryptionEnabled,
   EncryptionStatus,
   Quote,
@@ -1432,6 +1434,25 @@ export async function runCleanup(days: number, dryRun: boolean): Promise<Cleanup
 // Calendar
 export async function listDesktopCalendars(): Promise<DesktopCalendar[]> {
   return request('/api/calendar/desktop');
+}
+
+// Google Calendar through its API after a Google sign-in (backend services/google_calendar.py)
+export async function getGoogleCalendarStatus(): Promise<GoogleCalendarStatus> {
+  return request('/api/gcal/status');
+}
+
+/** The Google sign-in address (calendar read-only); open it in the browser. */
+export async function connectGoogleCalendar(): Promise<{ url: string }> {
+  return request('/api/gcal/connect', { method: 'POST' });
+}
+
+export async function disconnectGoogleCalendar(): Promise<GoogleCalendarStatus> {
+  return request('/api/gcal', { method: 'DELETE' });
+}
+
+/** The signed-in account's calendars, the primary one first. */
+export async function listGoogleCalendars(): Promise<GoogleCalendar[]> {
+  return request('/api/calendar/google');
 }
 
 export async function getCalendar(hours = 12, refresh = false): Promise<CalendarResponse> {

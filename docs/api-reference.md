@@ -1598,7 +1598,9 @@ stops polling), `ics` (`calendar_ics_url`, the default) or `desktop`: the calend
 Accounts and evolution-data-server, read over D-Bus (for work calendars that cannot publish an ICS
 address; the account is added in GNOME Settings -> Online Accounts). `calendar_desktop_calendars`
 is a comma-separated list of their ids, blank for all; `GET /api/calendar/desktop` lists them as
-`[{uid, name, account}]` (empty without evolution-data-server). A refresh reads yesterday to two
+`[{uid, name, account}]` (empty without evolution-data-server). `google` reads Google Calendar's API
+after a Google sign-in, on every OS (see "Google Calendar" below; `calendar_google_calendars` is a
+comma-separated list of calendar ids, blank for the primary one). A refresh reads yesterday to two
 weeks ahead. `auto_record_calendar` (default on) lets auto-record start when a calendar meeting
 begins; off, only meeting apps opening the microphone start it.
 
@@ -2314,6 +2316,27 @@ to each client folder, once, without a notification e-mail). The refresh token l
 | DELETE | `/api/gdrive` | revokes the token and forgets it |
 | GET | `/api/sessions/{id}/gdrive` | `DrivePlan {client, files: [{name, kind}], viewers, reason, configured}`: the suggested client folder (the meeting's organization, else its type, else "Meetings") and what would be sent; `reason` says why nothing can be |
 | POST | `/api/sessions/{id}/gdrive` | `{client}` ("" = suggested) → `{job_id}` of a `gdrive_upload` job: resumable uploads in 8 MiB pieces, a file with the same name in the folder is replaced (a new version), result `{folder, url, files, shared}`, history `gdrive_uploaded`. 403 for a meeting shared with you, 409 not connected / recording / audio on another computer |
+
+## Google Calendar (`/api/gcal`)
+
+The calendar source `google` (services/google_calendar.py): for Google Workspace accounts whose admin turned
+off the secret iCal address. Its own Google sign-in (services/google_oauth.py, shared with Drive's code): scope
+`calendar.readonly openid email` only, the refresh token in `<data_dir>/google_calendar.json` (0600), but the
+same OAuth client as Drive (`gdrive_client_id` / `gdrive_client_secret`; the Google Calendar API must be turned
+on in that Cloud project). Owner channel only. Events come from `events.list` with `singleEvents=true` (Google
+expands recurrences), paged, mapped like an ICS feed: cancelled, all-day, over 8 hours and Google's non-meeting
+kinds (out of office, focus time, working location, birthdays) skipped; rooms and resources are not
+attendees; `uid` = `<iCalUID>@<start>`, so a meeting's series is the one an ICS feed of the same calendar gave.
+Failures become `/api/calendar`'s `error` in plain words ("Sign in to Google Calendar in Settings → Recording",
+"Turn on the Google Calendar API in your Google Cloud project …", a sign-in that expired, a chosen calendar
+that is gone).
+
+| Method | Path | |
+|---|---|---|
+| GET | `/api/gcal/status` | `GoogleCalendarStatus {configured, connected, email}` |
+| POST | `/api/gcal/connect` | `{url}`: Google's sign-in (PKCE) to open in a browser; Google sends it back to `/api/gcal/callback` on 127.0.0.1 (auth.py `LOCAL_PATHS`). A sign-in whose calendar box was unticked is refused |
+| DELETE | `/api/gcal` | revokes the token and forgets it → the status |
+| GET | `/api/calendar/google` | `[GoogleCalendar {id, name, primary, access_role}]`, the primary one first; 409 with what to do when not signed in or the API is off |
 
 ## Projects (`/api/projects`)
 

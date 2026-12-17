@@ -664,6 +664,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/calendar/google": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Google Calendars
+         * @description The signed-in Google account's calendars (409 with what to do when it cannot be read).
+         */
+        get: operations["google_calendars_api_calendar_google_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/compute/complete": {
         parameters: {
             query?: never;
@@ -1215,6 +1235,61 @@ export interface paths {
          *     {exported, failed, total}.
          */
         post: operations["export_all_to_obsidian_api_export_obsidian_all_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/gcal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Google Disconnect */
+        delete: operations["google_disconnect_api_gcal_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/gcal/connect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Google Connect
+         * @description Start the Google sign-in (calendar.readonly); Google sends the browser back to
+         *     /api/gcal/callback here.
+         */
+        post: operations["google_connect_api_gcal_connect_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/gcal/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Google Status */
+        get: operations["google_status_api_gcal_status_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -7285,6 +7360,31 @@ export interface components {
             /** Heard */
             heard: string;
         };
+        /** GoogleCalendar */
+        GoogleCalendar: {
+            /** Access Role */
+            access_role: string;
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Primary */
+            primary: boolean;
+        };
+        /** GoogleCalendarConnect */
+        GoogleCalendarConnect: {
+            /** Url */
+            url: string;
+        };
+        /** GoogleCalendarStatus */
+        GoogleCalendarStatus: {
+            /** Configured */
+            configured: boolean;
+            /** Connected */
+            connected: boolean;
+            /** Email */
+            email: string;
+        };
         /** GuestRoom */
         GuestRoom: {
             /** Created At */
@@ -10348,6 +10448,8 @@ export interface components {
             calendar_auto_name?: boolean | null;
             /** Calendar Desktop Calendars */
             calendar_desktop_calendars?: string | null;
+            /** Calendar Google Calendars */
+            calendar_google_calendars?: string | null;
             /** Calendar Ics Url */
             calendar_ics_url?: string | null;
             /** Calendar Source */
@@ -10715,6 +10817,8 @@ export interface components {
             calendar_auto_name: boolean;
             /** Calendar Desktop Calendars */
             calendar_desktop_calendars: string;
+            /** Calendar Google Calendars */
+            calendar_google_calendars: string;
             /** Calendar Ics Url */
             calendar_ics_url: string;
             /** Calendar Source */
@@ -14714,6 +14818,26 @@ export interface operations {
             };
         };
     };
+    google_calendars_api_calendar_google_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoogleCalendar"][];
+                };
+            };
+        };
+    };
     complete_api_compute_complete_post: {
         parameters: {
             query?: never;
@@ -15673,6 +15797,66 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Job"];
+                };
+            };
+        };
+    };
+    google_disconnect_api_gcal_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoogleCalendarStatus"];
+                };
+            };
+        };
+    };
+    google_connect_api_gcal_connect_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoogleCalendarConnect"];
+                };
+            };
+        };
+    };
+    google_status_api_gcal_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoogleCalendarStatus"];
                 };
             };
         };

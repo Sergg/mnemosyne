@@ -63,7 +63,8 @@ the privacy setting first: Copy diagnostics (Settings → About) says when Windo
 - Obsidian, Google Drive, projects, library sync and remote access with your other computers.
 - Calendar: "This computer's calendars" reads classic Outlook (each mailbox's default calendar, through
   Outlook's COM interface; Outlook is started for the read and closed again if it was not running). The new
-  Outlook has no such interface: use a private ICS link there.
+  Outlook has no such interface: use a private ICS link there, or "Google Calendar (sign in)" for a Google
+  account (every OS; the Google Calendar API turned on in the app's Google Cloud project).
 
 Not on Windows yet: separate noise suppression (DeepFilterNet; the echo canceller's own suppression is
 there), Windows on Arm for Phonon-2 and narration voices, and encryption at rest (the database cannot be encrypted on Windows yet, so the whole

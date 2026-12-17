@@ -891,6 +891,11 @@ and gives `gdrive_viewers` read access to the client folder once (no e-mail). Si
 (`gdrive_client_id`/`_secret`, Settings > Notes, GoogleDriveSettings.svelte), PKCE, the browser comes back to `/api/gdrive/callback`
 (LOCAL_PATHS); the GNOME Online Accounts token has no Drive scope, so it is not used. Tests: tests/test_gdrive.py (a fake Google, never
 the network).
+Google Calendar (unreleased, services/google_calendar.py, API in api-reference.md "Google Calendar"): `calendar_source = "google"`
+on every OS, for Workspace accounts without the secret iCal address. Its own sign-in (calendar.readonly, `<data_dir>/google_calendar.json`,
+`/api/gcal/callback` in LOCAL_PATHS) through services/google_oauth.py, the OAuth code Drive now uses too, with Drive's client
+ID/secret; `calendar_google_calendars` (blank = primary); CalendarService reads it through `AppContext.read_google`.
+Tests: tests/test_google_calendar.py (a fake Google).
 
 Projects (unreleased, services/projects.py, api/routes/projects.py, API in api-reference.md "Projects"): a top tab
 (ProjectsPanel.svelte) and a picker in the meeting header (ProjectPicker.svelte); `settings.projects` (personal, ids

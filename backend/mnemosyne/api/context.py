@@ -299,6 +299,12 @@ class AppContext:
 
         return after
 
+    def read_google(self, ids: list[str], start, end):
+        """Google Calendar's events with the current settings (CalendarService.google)."""
+        from ..services import google_calendar
+
+        return google_calendar.read_events(self.settings, ids, start, end)
+
     def calendar_for(self, user_id: str) -> CalendarService:
         """Whose calendar: on a team server, a person's own ICS feed (services/prefs.py),
         else the server's."""
@@ -434,6 +440,7 @@ class AppContext:
 
             seal_the_erasure(ctx, session_id, by=by, reason=reason, deletion=log, files=files)
 
+        ctx.calendar.google = ctx.read_google
         # Audio is deleted only after the erasure is sealed (services/records.py seal_erasure).
         ctx.storage.before_erase = seal_erasure
         from ..services.person import PersonKeys
@@ -524,7 +531,7 @@ class AppContext:
             self.index.start(self.bus)
         self.index.include_shared(settings.shared_in_search)  # a rebuilt index has it already
         if calendar_source(settings) != self.calendar.source:
-            self.calendar = CalendarService(calendar_source(settings))
+            self.calendar = CalendarService(calendar_source(settings), google=self.read_google)
         await self.models.apply_settings(settings)
         if (settings.synthesizer, settings.kitten_weights) != (
             before.synthesizer,

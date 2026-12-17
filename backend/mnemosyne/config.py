@@ -391,12 +391,15 @@ class Settings(BaseSettings):
 
     # Calendar: private ICS address (or a local .ics path). Recordings started during
     # a meeting are named after it and remember its attendees.
-    # Where meetings come from: "off", "ics" (calendar_ics_url) or "desktop" (the calendars of
-    # GNOME Online Accounts / evolution-data-server; calendar_desktop_calendars is a
-    # comma-separated list of their ids, blank = all).
+    # Where meetings come from: "off", "ics" (calendar_ics_url), "desktop" (the calendars of
+    # GNOME Online Accounts / evolution-data-server, classic Outlook on Windows;
+    # calendar_desktop_calendars is a comma-separated list of their ids, blank = all) or
+    # "google" (Google Calendar's API after a Google sign-in, services/google_calendar.py;
+    # calendar_google_calendars is a comma-separated list of calendar ids, blank = primary).
     calendar_source: str = "ics"
     calendar_ics_url: str = ""
     calendar_desktop_calendars: str = ""
+    calendar_google_calendars: str = ""
     calendar_auto_name: bool = True
 
     # Storage: delete audio (never transcripts) of transcribed sessions older than

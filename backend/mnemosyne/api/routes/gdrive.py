@@ -63,14 +63,19 @@ async def drive_status(ctx: AppContext = Depends(get_ctx)):
 @router.post("/api/gdrive/connect", response_model=DriveConnect, dependencies=OWNER)
 async def drive_connect(request: Request, ctx: AppContext = Depends(get_ctx)):
     """Start the Google sign-in; Google sends the browser back to /api/gdrive/callback here."""
-    # The socket's own port (not the Host header, which a proxy may have changed); the team
-    # listener is HTTPS on another port, so the main port is used for it.
-    server = request.scope.get("server") or ("127.0.0.1", 8008)
-    port = 8008 if request.scope.get("state", {}).get("on_team_port") else server[1]
     try:
-        return DriveConnect(url=gdrive.start(ctx, f"http://127.0.0.1:{port}/api/gdrive/callback"))
+        return DriveConnect(url=gdrive.start(ctx, callback_url(request, "/api/gdrive/callback")))
     except gdrive.DriveError as e:
         _fail(e)
+
+
+def callback_url(request: Request, path: str) -> str:
+    """Where Google sends the browser back: this backend's loopback address. The socket's own
+    port (not the Host header, which a proxy may have changed); the team listener is HTTPS on
+    another port, so the main port is used for it."""
+    server = request.scope.get("server") or ("127.0.0.1", 8008)
+    port = 8008 if request.scope.get("state", {}).get("on_team_port") else server[1]
+    return f"http://127.0.0.1:{port}{path}"
 
 
 @router.get("/api/gdrive/callback", response_class=HTMLResponse, include_in_schema=False)
@@ -83,16 +88,17 @@ async def drive_callback(
 ):
     """Where Google's sign-in lands (this computer only: auth.py LOCAL_PATHS)."""
     if error or not code:
-        return _page("Google Drive was not connected", error or "No answer from Google", ok=False)
+        return page("Google Drive was not connected", error or "No answer from Google", ok=False)
     try:
         email = await asyncio.to_thread(gdrive.finish, ctx, code, state)
     except gdrive.DriveError as e:
-        return _page("Google Drive was not connected", str(e), ok=False)
+        return page("Google Drive was not connected", str(e), ok=False)
     ctx.bus.publish({"type": "gdrive", "connected": True})
-    return _page("Google Drive connected", f"Signed in as {email}. You can close this tab.")
+    return page("Google Drive connected", f"Signed in as {email}. You can close this tab.")
 
 
-def _page(title: str, text: str, ok: bool = True) -> HTMLResponse:
+def page(title: str, text: str, ok: bool = True) -> HTMLResponse:
+    """The page the browser shows after Google's sign-in."""
     color = "#34d399" if ok else "#f87171"
     return HTMLResponse(
         f"<!doctype html><meta charset=utf-8><title>{escape(title)}</title>"

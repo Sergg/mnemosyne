@@ -1,11 +1,11 @@
 """A meeting's video, sound and transcript put in Google Drive, in a folder per client.
 
-Sign-in is Google's OAuth for installed apps: a client of type "Desktop app" from Google Cloud
-(settings `gdrive_client_id` / `gdrive_client_secret`), PKCE, and the browser sent back to this
-backend's own loopback address (`/api/gdrive/callback`, open to this computer only). The scope is
-the whole Drive: the root folder and the client folders may be ones the person made by hand,
-which a narrower scope could not see. The refresh token is kept in `<data_dir>/gdrive.json`
-(owner read/write only), never in the settings.
+Sign-in is services/google_oauth.py (the app's one "Desktop app" client, `gdrive_client_id` /
+`gdrive_client_secret`, PKCE, the browser sent back to `/api/gdrive/callback`, open to this
+computer only). The scope is the whole Drive: the root folder and the client folders may be ones
+the person made by hand, which a narrower scope could not see. The refresh token is kept in
+`<data_dir>/gdrive.json` (owner read/write only), never in the settings; Google Calendar signs in
+on its own (google_calendar.py).
 
 An upload (`gdrive_upload` job): `<root>/<client>/` is found or made, each viewer in
 `gdrive_viewers` is given read access to it once (no e-mail sent: a service account has no
@@ -16,25 +16,18 @@ earlier upload of the same meeting. The client is the meeting's organization
 
 from __future__ import annotations
 
-import base64
-import hashlib
-import json
 import logging
-import os
 import re
-import secrets
 import shutil
 import tempfile
-import threading
-import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
-from urllib.parse import urlencode
 
 import httpx
 
-from ..fsutil import replace_retry, safe_filename
+from ..fsutil import safe_filename
+from . import google_oauth
 
 if TYPE_CHECKING:
     from ..api.context import AppContext
@@ -42,25 +35,27 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 SCOPE = "https://www.googleapis.com/auth/drive"
-AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
-TOKEN_URL = "https://oauth2.googleapis.com/token"
-REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 API = "https://www.googleapis.com/drive/v3"
 UPLOAD = "https://www.googleapis.com/upload/drive/v3/files"
 FOLDER = "application/vnd.google-apps.folder"
 CHUNK = 8 * 1024 * 1024  # a multiple of 256 KiB, as resumable uploads ask
-PENDING_SECONDS = 600  # a sign-in started and not finished is forgotten after this
 DEFAULT_CLIENT = "Meetings"
 
-_lock = threading.Lock()
-_pending: dict[str, tuple[str, str, float]] = {}  # state -> (verifier, redirect uri, when)
-_token: dict[str, tuple[str, float]] = {}  # data dir -> (access token, expires at)
+
+class DriveError(google_oauth.GoogleError):
+    pass
 
 
-class DriveError(Exception):
-    def __init__(self, message: str, status: int = 400):
-        super().__init__(message)
-        self.status = status
+ACCOUNT = google_oauth.Account(
+    name="Google Drive",
+    scope=SCOPE,
+    file="gdrive.json",
+    not_connected="Google Drive is not connected (Settings → Notes)",
+    expired="Google Drive sign-in expired: connect it again (Settings → Notes)",
+    error=DriveError,
+)
+_token = google_oauth._token  # the access-token cache (shared with the calendar's sign-in)
+_why = google_oauth.why
 
 
 def http() -> httpx.Client:
@@ -68,41 +63,16 @@ def http() -> httpx.Client:
     return httpx.Client(timeout=httpx.Timeout(60.0, connect=15.0))
 
 
-# ---- sign-in -----------------------------------------------------------------------------------
-
-
-def _state_file(app: AppContext) -> Path:
-    return app.settings.data_dir / "gdrive.json"
-
-
-def _load(app: AppContext) -> dict:
-    try:
-        return json.loads(_state_file(app).read_text())
-    except (OSError, ValueError):
-        return {}
-
-
-def _save(app: AppContext, data: dict) -> None:
-    path = _state_file(app)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump(data, f)
-    replace_retry(tmp, path)
+# ---- sign-in (services/google_oauth.py) --------------------------------------------------------
 
 
 def configured(app: AppContext) -> bool:
-    st = app.settings
-    return bool(st.gdrive_client_id.strip() and st.gdrive_client_secret.strip())
+    return google_oauth.configured(app.settings)
 
 
 def status(app: AppContext) -> dict:
-    data = _load(app)
     return {
-        "configured": configured(app),
-        "connected": bool(data.get("refresh_token")) and configured(app),
-        "email": data.get("email", ""),
+        **google_oauth.status(ACCOUNT, app.settings),
         "root": app.settings.gdrive_root,
         "viewers": viewers(app),
     }
@@ -114,129 +84,20 @@ def viewers(app: AppContext) -> list[str]:
 
 def start(app: AppContext, redirect_uri: str) -> str:
     """The Google sign-in address to open in a browser."""
-    if not configured(app):
-        raise DriveError("Set the Google OAuth client ID and secret first", 409)
-    verifier = secrets.token_urlsafe(64)
-    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
-    state = secrets.token_urlsafe(24)
-    now = time.monotonic()
-    with _lock:
-        for k in [k for k, v in _pending.items() if now - v[2] > PENDING_SECONDS]:
-            del _pending[k]
-        _pending[state] = (verifier, redirect_uri, now)
-    query = {
-        "client_id": app.settings.gdrive_client_id.strip(),
-        "redirect_uri": redirect_uri,
-        "response_type": "code",
-        "scope": f"{SCOPE} openid email",
-        "access_type": "offline",
-        "prompt": "consent",  # a refresh token every time, also when signing in again
-        "code_challenge": challenge.decode().rstrip("="),
-        "code_challenge_method": "S256",
-        "state": state,
-    }
-    return f"{AUTH_URL}?{urlencode(query)}"
+    return google_oauth.start(ACCOUNT, app.settings, redirect_uri)
 
 
 def finish(app: AppContext, code: str, state: str) -> str:
     """Trade the code from Google's redirect for tokens; returns the account's e-mail."""
-    with _lock:
-        pending = _pending.pop(state, None)
-    if pending is None:
-        raise DriveError("This sign-in expired or was not started here; try again")
-    verifier, redirect_uri, _ = pending
-    st = app.settings
-    with http() as c:
-        r = c.post(
-            TOKEN_URL,
-            data={
-                "code": code,
-                "client_id": st.gdrive_client_id.strip(),
-                "client_secret": st.gdrive_client_secret.strip(),
-                "redirect_uri": redirect_uri,
-                "grant_type": "authorization_code",
-                "code_verifier": verifier,
-            },
-        )
-    if r.status_code != 200:
-        raise DriveError(f"Google refused the sign-in: {_why(r)}")
-    tokens = r.json()
-    if not tokens.get("refresh_token"):
-        raise DriveError("Google gave no refresh token; sign in again")
-    email = _email_of(tokens.get("id_token", ""))
-    _save(app, {"refresh_token": tokens["refresh_token"], "email": email})
-    with _lock:
-        _token[str(st.data_dir)] = (
-            tokens["access_token"],
-            time.time() + tokens.get("expires_in", 3600),
-        )
-    return email
+    return google_oauth.finish(ACCOUNT, app.settings, code, state, http)
 
 
 def disconnect(app: AppContext) -> None:
-    data = _load(app)
-    if data.get("refresh_token"):
-        try:
-            with http() as c:
-                c.post(REVOKE_URL, data={"token": data["refresh_token"]})
-        except httpx.HTTPError:
-            logger.info("Google Drive token not revoked (offline); forgotten here anyway")
-    _state_file(app).unlink(missing_ok=True)
-    with _lock:
-        _token.pop(str(app.settings.data_dir), None)
-
-
-def _email_of(id_token: str) -> str:
-    """The e-mail in the id token Google just sent over TLS (no signature check needed)."""
-    try:
-        body = id_token.split(".")[1]
-        claims = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
-        return str(claims.get("email", ""))
-    except (IndexError, ValueError):
-        return ""
+    google_oauth.disconnect(ACCOUNT, app.settings, http)
 
 
 def access_token(app: AppContext) -> str:
-    key = str(app.settings.data_dir)
-    with _lock:
-        cached = _token.get(key)
-    if cached and cached[1] - 60 > time.time():
-        return cached[0]
-    data = _load(app)
-    if not data.get("refresh_token") or not configured(app):
-        raise DriveError("Google Drive is not connected (Settings → Notes)", 409)
-    st = app.settings
-    with http() as c:
-        r = c.post(
-            TOKEN_URL,
-            data={
-                "refresh_token": data["refresh_token"],
-                "client_id": st.gdrive_client_id.strip(),
-                "client_secret": st.gdrive_client_secret.strip(),
-                "grant_type": "refresh_token",
-            },
-        )
-    if r.status_code != 200:
-        if r.status_code in (400, 401):
-            raise DriveError(
-                "Google Drive sign-in expired: connect it again (Settings → Notes)", 409
-            )
-        raise DriveError(f"Google did not answer: {_why(r)}", 502)
-    tok = r.json()
-    with _lock:
-        _token[key] = (tok["access_token"], time.time() + tok.get("expires_in", 3600))
-    return tok["access_token"]
-
-
-def _why(r: httpx.Response) -> str:
-    try:
-        body = r.json()
-        err = body.get("error")
-        if isinstance(err, dict):
-            return str(err.get("message") or err)
-        return str(body.get("error_description") or err or r.text[:200])
-    except ValueError:
-        return f"HTTP {r.status_code}"
+    return google_oauth.access_token(ACCOUNT, app.settings, http)
 
 
 # ---- Drive -------------------------------------------------------------------------------------
@@ -274,8 +135,7 @@ class Drive:
             headers = {**kw.pop("headers", {}), "Authorization": f"Bearer {self.token}"}
             r = self.c.request(method, url, headers=headers, **kw)
             if r.status_code == 401 and attempt == 1:
-                with _lock:
-                    _token.pop(str(self.app.settings.data_dir), None)
+                google_oauth.forget_token(ACCOUNT, self.app.settings)
                 self.token = access_token(self.app)
                 continue
             return r

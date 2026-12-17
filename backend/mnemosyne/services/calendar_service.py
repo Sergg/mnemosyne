@@ -1,10 +1,10 @@
-"""Calendar awareness from an iCalendar (ICS) feed or the desktop's calendars.
+"""Calendar awareness from an iCalendar (ICS) feed, the desktop's calendars or Google Calendar.
 
 Works with any provider's private/secret ICS address (Google, Fastmail, Proton,
-Outlook, Nextcloud), a local .ics file, or the desktop's calendars for work calendars that cannot
-publish an ICS address: GNOME Online Accounts on Linux (desktop_calendar.py), classic Outlook on
-Windows (outlook_calendar.py). So there is no OAuth in the app. Recurring events are expanded
-with recurring-ical-events.
+Outlook, Nextcloud), a local .ics file, or, for work calendars that cannot publish an ICS
+address, the desktop's calendars (GNOME Online Accounts on Linux, desktop_calendar.py; classic
+Outlook on Windows, outlook_calendar.py) or Google Calendar's API after a Google sign-in on every
+OS (google_calendar.py). Recurring ICS events are expanded with recurring-ical-events.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
 # Events longer than this are treated as blocks (OOO, "focus time"), not meetings.
 MAX_MEETING = timedelta(hours=8)
 DESKTOP = "desktop:"  # source prefix: the desktop's calendars (desktop_calendar.py)
+GOOGLE = "google:"  # source prefix: Google Calendar's API (google_calendar.py)
 
 
 def desktop_supported() -> bool:
@@ -41,6 +42,8 @@ def calendar_source(settings) -> str:
         if not desktop_supported():
             return ""
         return DESKTOP + settings.calendar_desktop_calendars.replace(" ", "")
+    if settings.calendar_source == "google":
+        return GOOGLE + settings.calendar_google_calendars.replace(" ", "")
     if settings.calendar_source == "ics":
         return settings.calendar_ics_url
     return ""
@@ -179,6 +182,7 @@ class CalendarService:
         source: str,
         refresh_seconds: float = 600,
         transport: httpx.AsyncBaseTransport | None = None,
+        google=None,
     ):
         self.source = source.strip()
         self.refresh_seconds = refresh_seconds
@@ -189,6 +193,13 @@ class CalendarService:
         self._lock = asyncio.Lock()
         self._refresh: asyncio.Task | None = None  # background refresh behind a stale read
         self.last_error: str | None = None
+        # Google Calendar's reader, (ids, start, end) -> events, blocking; set by AppContext,
+        # which knows the sign-in (google_calendar.read_events with its settings).
+        self.google = google
+
+    def invalidate(self) -> None:
+        """Forget what was read (the sign-in changed): the next read fetches again."""
+        self._text, self._fetched_at, self.last_error = None, 0.0, None
 
     @property
     def configured(self) -> bool:
@@ -219,6 +230,15 @@ class CalendarService:
                     text = await asyncio.to_thread(read_events, uids, *window())
                     self._text, self._fetched_at, self.last_error = text, time.monotonic(), None
                     return self._text
+                if src.startswith(GOOGLE):
+                    from .desktop_calendar import window
+
+                    if self.google is None:
+                        raise RuntimeError("Google Calendar is not available here")
+                    ids = [i for i in src[len(GOOGLE) :].split(",") if i]
+                    text = await asyncio.to_thread(self.google, ids, *window())
+                    self._text, self._fetched_at, self.last_error = text, time.monotonic(), None
+                    return self._text
                 if src.startswith("webcal://"):
                     src = "https://" + src[len("webcal://") :]
                 if src.startswith(("http://", "https://")):
@@ -235,7 +255,7 @@ class CalendarService:
                 self._text, self._fetched_at, self.last_error = text, time.monotonic(), None
             except Exception as e:
                 # Keep serving the last good copy if there is one.
-                plain = type(e).__name__ == "OutlookUnavailable"  # already says what to do
+                plain = getattr(e, "plain", False)  # already says what to do
                 self.last_error = str(e) if plain else f"{type(e).__name__}: {e}"
                 logger.warning("Calendar fetch failed: %s", self.last_error)
                 if self._text is None:
@@ -248,7 +268,7 @@ class CalendarService:
         text = await self._load(force, stale_ok)
         if text is None:
             return []
-        if isinstance(text, list):  # Outlook: already events, for the whole window
+        if isinstance(text, list):  # Outlook, Google: already events, for the whole window
             return [e for e in text if e.end > start and e.start < end]
         try:
             return parse_events(text, start, end)

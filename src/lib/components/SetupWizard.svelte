@@ -19,6 +19,7 @@
 	import type { ProviderModels, SettingsUpdate, SystemInfo } from '$lib/types/index.js';
 	import DeviceSelector from './DeviceSelector.svelte';
 	import BrowserSources from './BrowserSources.svelte';
+	import GoogleCalendarSettings from './GoogleCalendarSettings.svelte';
 	import LocalModelCard from './LocalModelCard.svelte';
 	import RemoteConnect from './RemoteConnect.svelte';
 	import { connectionState } from '$lib/stores/connection.svelte.js';
@@ -63,7 +64,7 @@
 	// Notes
 	let vaultPath = $state('');
 	let calendarUrl = $state('');
-	let calendarSource = $state<'off' | 'desktop' | 'ics'>('off');
+	let calendarSource = $state<'off' | 'desktop' | 'google' | 'ics'>('off');
 
 	$effect(() => {
 		import('@tauri-apps/api/core').then((c) => (desktop = c.isTauri())).catch(() => {});
@@ -440,10 +441,14 @@
 					{#if desktopCalendarHere(system)}
 						<option value="desktop">This computer's calendars ({onWindows(system) ? 'classic Outlook' : 'GNOME Online Accounts'})</option>
 					{/if}
+					<option value="google">Google Calendar (sign in)</option>
 					<option value="ics">A private ICS address</option>
 				</select>
 				{#if calendarSource === 'desktop'}
 					<span class="block text-xs text-gray-500">{onWindows(system) ? 'Reads the calendars of the classic Outlook app on this computer (the new Outlook cannot be read: use an ICS address there).' : 'For work calendars that cannot share an ICS address: add the account in GNOME Settings → Online Accounts with Calendar on.'} Pick calendars later in Settings → Recording.</span>
+				{:else if calendarSource === 'google'}
+					<GoogleCalendarSettings showCalendars={false} />
+					<span class="block text-xs text-gray-500">Your primary calendar is used; pick others later in Settings → Recording.</span>
 				{:else if calendarSource === 'ics'}
 					<input type="password" bind:value={calendarUrl} placeholder="https://calendar.google.com/…/basic.ics" class={input} aria-label="Calendar ICS address" />
 				{/if}

@@ -17,6 +17,7 @@
 	import { getEncryption } from '$lib/api/backend.js';
 	import ObsidianExportAll from './ObsidianExportAll.svelte';
 	import GoogleDriveSettings from './GoogleDriveSettings.svelte';
+	import GoogleCalendarSettings from './GoogleCalendarSettings.svelte';
 	import MeetingTypesSettings from './MeetingTypesSettings.svelte';
 	import { calendarState } from '$lib/stores/calendar.svelte.js';
 	import { checkGitHub, checkIntegration, getIndexStatus, listDesktopCalendars, rebuildIndex } from '$lib/api/backend.js';
@@ -68,8 +69,14 @@
 	// What the engines set to Automatic resolve to on this machine (for the hint beside them).
 	let system = $state<SystemInfo | null>(null);
 	// Desktop calendars: GNOME Online Accounts on Linux, classic Outlook on Windows; not on the Mac.
+	// Google Calendar (a Google sign-in) everywhere.
 	const calendarSources = $derived(
-		[['off', 'No calendar'], ['desktop', "This computer's calendars"], ['ics', 'Private ICS address']].filter(
+		[
+			['off', 'No calendar'],
+			['desktop', "This computer's calendars"],
+			['google', 'Google Calendar (sign in)'],
+			['ics', 'Private ICS address']
+		].filter(
 			([value]) => !(value === 'desktop' && !desktopCalendarHere(system))
 		)
 	);
@@ -235,6 +242,7 @@
 				calendar_auto_name: v.calendar_auto_name,
 				calendar_source: v.calendar_source,
 				calendar_desktop_calendars: v.calendar_desktop_calendars,
+				calendar_google_calendars: v.calendar_google_calendars,
 				github_repo: v.github_repo,
 				github_labels: v.github_labels,
 				linear_team: v.linear_team,
@@ -741,6 +749,10 @@
 								</ul>
 							{/if}
 							<button onclick={loadDesktopCalendars} class="text-xs text-gray-500 hover:text-gray-300">Look again</button>
+						</div>
+					{:else if form.calendar_source === 'google'}
+						<div class="col-span-2">
+							<GoogleCalendarSettings bind:chosen={form.calendar_google_calendars} />
 						</div>
 					{:else if form.calendar_source === 'ics'}
 					<label class="col-span-2">

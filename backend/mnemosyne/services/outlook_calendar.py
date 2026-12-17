@@ -41,6 +41,8 @@ _ENTRY_ID = re.compile(r"^[0-9A-Fa-f]{2,1024}$")
 class OutlookUnavailable(RuntimeError):
     """Classic Outlook could not be read (missing, the new Outlook, COM failed, no answer)."""
 
+    plain = True  # calendar_service shows the message as is
+
     def __init__(self, detail: str = ""):
         super().__init__(f"{MESSAGE} ({detail})" if detail else MESSAGE)
 
