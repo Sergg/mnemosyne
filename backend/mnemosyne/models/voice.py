@@ -110,7 +110,7 @@ class VoiceEngine(ApiModel):
 
     engine: str  # in use: qwen3 | kitten | demo | none (setting `synthesizer`)
     installable: bool  # uv is here (an install can run) and the engines exist for this OS
-    # False on Windows (no engine is offered there yet): the UI hides narration voices.
+    # False on Windows on Arm (the engines' pins are x64 wheels): the UI hides narration voices.
     supported: bool = True
     can_check_voices: bool  # a speaker embedder runs here (same-person and consent checks)
     engines: list[EngineInfo] = Field(default_factory=list)

@@ -253,6 +253,38 @@ def _pin_audioseal(revision: str, cache_dir: str) -> None:
     shutil.rmtree(staging, ignore_errors=True)
 
 
+def private_stdout():
+    """The answers go on a private copy of stdout; file descriptor 1 itself now points at stderr,
+    so whatever the libraries print (qwen-tts's dependencies warn on stdout, and their
+    subprocesses inherit fd 1) lands in the log instead of breaking the protocol. Found in the
+    first real Qwen3-TTS run, 2026-11-20.
+
+    Windows: the copy is put in binary mode and written with plain "\\n" (no CRLF translation in
+    the C runtime or in Python), and the process's standard output handle, which native code and
+    child processes use instead of fd 1, is pointed at stderr too."""
+    fd = os.dup(1)
+    if sys.platform == "win32":
+        import msvcrt
+
+        msvcrt.setmode(fd, os.O_BINARY)
+    answers = os.fdopen(fd, "w", buffering=1, encoding="utf-8", newline="\n")
+    sys.stdout.flush()
+    os.dup2(2, 1)
+    if sys.platform == "win32":
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+
+        set_std_handle = ctypes.windll.kernel32.SetStdHandle
+        set_std_handle.argtypes = [wintypes.DWORD, wintypes.HANDLE]
+        set_std_handle.restype = wintypes.BOOL
+        set_std_handle(wintypes.DWORD(-11 & 0xFFFFFFFF), msvcrt.get_osfhandle(2))  # STD_OUTPUT
+    sys.stdout = sys.stderr
+    if hasattr(sys.stdin, "reconfigure"):
+        sys.stdin.reconfigure(encoding="utf-8")  # the requests (json.dumps keeps them ASCII)
+    return answers
+
+
 def build(args):
     if args.engine == "kitten":
         return Kitten(args.model, args.backend or None, args.weights or None)
@@ -277,13 +309,7 @@ def main() -> int:
     if args.prefetch:
         prefetch(engine, args.revision, args.extra_revision, args.audioseal_revision)
         return 0
-    # The answers go on a private copy of stdout; file descriptor 1 itself now points at stderr,
-    # so whatever the libraries print (qwen-tts's dependencies warn on stdout, and their
-    # subprocesses inherit fd 1) lands in the log instead of breaking the protocol. Found in the
-    # first real Qwen3-TTS run, 2026-11-20.
-    answers = os.fdopen(os.dup(1), "w", buffering=1, encoding="utf-8")
-    os.dup2(2, 1)
-    sys.stdout = sys.stderr
+    answers = private_stdout()
     worker = Worker(engine)
     ops = {"load": lambda r: worker.load(), "speak": worker.speak, "detect": worker.detect}
     for line in sys.stdin:

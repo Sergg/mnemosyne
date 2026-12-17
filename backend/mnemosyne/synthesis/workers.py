@@ -20,6 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .. import procs
 from .engine import RefClip, Speech, SynthesisError, VoicePrompt, pick_reference
 
 logger = logging.getLogger(__name__)
@@ -45,7 +46,7 @@ class EngineSpec:
     size_note: str  # what the install takes, in words
     extra_revision: str = ""  # a second model the engine loads (KittenTTS: its vocoder)
     reference: str = "joined"  # joined: the best clips, about 20 s; single: the one best clip
-    cuda: bool = True  # has a CUDA requirement set for Linux with NVIDIA
+    cuda: bool = True  # has a CUDA requirement set for Linux and Windows with NVIDIA
     worker_args: tuple[str, ...] = field(default_factory=tuple)
 
     @property
@@ -56,7 +57,7 @@ class EngineSpec:
         return Path(data_dir) / "tts" / self.name
 
     def requirements(self, platform: str) -> Path:
-        """platform: linux, linux-cuda or macos."""
+        """platform: linux, linux-cuda, macos, windows or windows-cuda."""
         return REQUIREMENTS / f"{self.name}-{platform}.txt"
 
 
@@ -75,6 +76,9 @@ def worker_env(root: Path, offline: bool = True) -> dict:
     env["HF_HUB_DISABLE_TELEMETRY"] = "1"
     if offline:
         env["HF_HUB_OFFLINE"] = "1"
+    if sys.platform == "win32":  # pipes and the log in UTF-8, not the ANSI code page
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
     return env
 
 
@@ -125,6 +129,7 @@ class WorkerSynthesizer:
                 stderr=log,
                 env=worker_env(self.root),
                 cwd=str(self.root),
+                **procs.no_window_kwargs(),  # no console flashing up on Windows
             )
         finally:
             log.close()

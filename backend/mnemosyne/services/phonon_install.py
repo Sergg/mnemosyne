@@ -12,8 +12,10 @@ second step, which finds torch installed); the rest from PyPI. Mac (phonon-requi
 Apple silicon): the plain PyPI torch is the CPU build, so everything comes from PyPI in one step,
 with Fermion's `mlx` extra (mlx, mlx-metal, mlx-audio, mlx-lm and their dependencies, all hashed
 too), and Fermion runs its MLX engine on the GPU, its CPU engine when that does not start
-(phonon.engine_for, PhononServer._start_healthy). Both files pin the same versions of what they
-share.
+(phonon.engine_for, PhononServer._start_healthy). Windows x64 (phonon-requirements-windows.txt):
+as Linux, CPU torch first from PyTorch's CPU index, then the rest, plus colorama (click and tqdm
+need it there); the venv's programs are `Scripts\\python.exe` and `Scripts\\phonon.exe`. All
+files pin the same versions of what they share.
 
 Then the model is downloaded once, as its own step (into `<data_dir>/phonon/cache`), checked
 against its pinned SHA-256 (phonon.MODEL_FILES; a mismatch fails the install and empties the
@@ -36,6 +38,7 @@ import asyncio
 import hashlib
 import logging
 import os
+import platform
 import shutil
 import sys
 from collections.abc import Callable
@@ -48,6 +51,7 @@ logger = logging.getLogger(__name__)
 
 LINUX_REQUIREMENTS = Path(phonon.__file__).with_name("phonon-requirements.txt")
 MAC_REQUIREMENTS = Path(phonon.__file__).with_name("phonon-requirements-macos.txt")
+WINDOWS_REQUIREMENTS = Path(phonon.__file__).with_name("phonon-requirements-windows.txt")
 TORCH_INDEX = "https://download.pytorch.org/whl/cpu"
 
 Report = Callable[[str, float], None]  # message, fraction done
@@ -61,18 +65,29 @@ def on_mac() -> bool:
     return sys.platform == "darwin"
 
 
-UNSUPPORTED = "Phonon-2 is not available on Windows yet; Parakeet or WhisperX transcribe instead"
+def on_windows() -> bool:
+    return sys.platform == "win32"
+
+
+UNSUPPORTED = (
+    "Phonon-2 needs a 64-bit Intel or AMD processor on Windows; Parakeet or WhisperX transcribe "
+    "instead"
+)
 
 
 def supported() -> bool:
-    """Phonon-2 installs here: Linux and the Mac (its pins have no Windows wheels checked yet,
-    docs/plans/2026-12-16-windows.md 11.4)."""
-    return sys.platform != "win32"
+    """Phonon-2 installs here: Linux, the Mac, and Windows on x64 (its pins are win_amd64 wheels;
+    Windows on Arm has none of them)."""
+    if not on_windows():
+        return True
+    return platform.machine().lower() in ("amd64", "x86_64")
 
 
 def requirements() -> Path:
     """This platform's pins."""
-    return MAC_REQUIREMENTS if on_mac() else LINUX_REQUIREMENTS
+    if on_mac():
+        return MAC_REQUIREMENTS
+    return WINDOWS_REQUIREMENTS if on_windows() else LINUX_REQUIREMENTS
 
 
 def requirements_hash() -> str:
@@ -132,7 +147,7 @@ async def install(data_dir: Path, report: Report, uv: str | None = None) -> None
         raise RuntimeError("Installing Phonon needs uv, which was not found")
     root = home(data_dir)
     venv = root / "venv"
-    python = venv / "bin" / "python"
+    python = phonon.venv_program(venv, "python")
     (root / "installed").unlink(missing_ok=True)
     phonon._refused.pop(root, None)  # installing again is the way out of a refusal
     phonon._cpu_fallback.discard(root)  # and tries the Mac's MLX engine again
@@ -148,7 +163,7 @@ async def install(data_dir: Path, report: Report, uv: str | None = None) -> None
     if on_mac():  # PyPI's torch is the CPU build here: one step, all from PyPI
         report("Installing Fermion's Phonon package and PyTorch", 0.05)
     else:
-        report("Installing PyTorch for the CPU (about 700 MB)", 0.05)
+        report("Installing PyTorch for the CPU (about 700 MB)", 0.05)  # Linux, Windows
         torch_file = root / "torch-requirements.txt"
         torch_file.write_text(_pin("torch"))
         await _run(

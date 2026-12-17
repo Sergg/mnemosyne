@@ -2,9 +2,10 @@ name: Phonon
 
 # 0.16.0 shipped a Phonon installer that never worked (the tests' stand-in `phonon` accepted any
 # arguments). Do the real install here (real uv, the pins in phonon-requirements.txt, the model
-# download) and transcribe a minute of the sample meeting (scripts/check-phonon.py), on Linux and
-# on a Mac (phonon-requirements-macos.txt, Fermion's CPU engine, the guard in phonon_guard.py).
-# Called by the Release workflow too.
+# download) and transcribe a minute of the sample meeting (scripts/check-phonon.py), on Linux, on
+# a Mac (phonon-requirements-macos.txt, Fermion's MLX and CPU engines, the guard in
+# phonon_guard.py) and on Windows (phonon-requirements-windows.txt, Scripts\phonon.exe, the job
+# object and the tree stop). Called by the Release workflow too.
 on:
   push:
     branches: [main]
@@ -13,6 +14,7 @@ on:
       - "backend/mnemosyne/transcription/transcribers/phonon.py"
       - "backend/mnemosyne/transcription/transcribers/phonon-requirements.txt"
       - "backend/mnemosyne/transcription/transcribers/phonon-requirements-macos.txt"
+      - "backend/mnemosyne/transcription/transcribers/phonon-requirements-windows.txt"
       - "backend/mnemosyne/transcription/transcribers/phonon_guard.py"
       - "scripts/check-phonon.py"
       - ".github/workflows/phonon.yml"
@@ -22,6 +24,7 @@ on:
       - "backend/mnemosyne/transcription/transcribers/phonon.py"
       - "backend/mnemosyne/transcription/transcribers/phonon-requirements.txt"
       - "backend/mnemosyne/transcription/transcribers/phonon-requirements-macos.txt"
+      - "backend/mnemosyne/transcription/transcribers/phonon-requirements-windows.txt"
       - "backend/mnemosyne/transcription/transcribers/phonon_guard.py"
       - "scripts/check-phonon.py"
       - ".github/workflows/phonon.yml"
@@ -37,11 +40,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        os: [ubuntu-24.04, macos-15, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash # Git Bash on Windows
     env:
       UV_CACHE_DIR: ${{ github.workspace }}/.uv-cache
+      # As the desktop shell starts the backend on Windows (UTF-8 already elsewhere).
+      PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.2.0
@@ -51,6 +59,11 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = macOS ]; then
             brew install ffmpeg
+          elif [ "$RUNNER_OS" = Windows ]; then
+            bash scripts/fetch-ffmpeg.sh  # the pinned build the app bundles
+            mkdir -p "$RUNNER_TEMP/ffmpeg"
+            cp src-tauri/binaries/ffmpeg-x86_64-pc-windows-msvc.exe "$RUNNER_TEMP/ffmpeg/ffmpeg.exe"
+            cygpath -w "$RUNNER_TEMP/ffmpeg" >> "$GITHUB_PATH"
           else
             sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
           fi

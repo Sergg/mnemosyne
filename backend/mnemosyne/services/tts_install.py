@@ -6,8 +6,9 @@ from the backend's own Python with every package at the exact version and SHA-25
 platform's requirements file (synthesis/requirements/<engine>-<platform>.txt, --require-hashes):
 `macos` on a Mac; on Linux `linux-cuda` when an NVIDIA driver answers (`nvidia-smi`; CUDA 12.8,
 the backend's gpu extra's baseline: 3.8x faster for KittenTTS in Task 0), else `linux` with
-PyTorch's CPU build. On Linux torch comes first, alone, from PyTorch's index (`--no-deps`), then
-the rest.
+PyTorch's CPU build; on Windows x64 the same choice between `windows-cuda` and `windows` (the
+Linux files' versions, scripts/lock-tts.sh). On Linux and Windows torch comes first, alone, from
+PyTorch's index (`--no-deps`), then the rest. The venv's Python is `Scripts\\python.exe` there.
 
 Then the model is downloaded once at its pinned revision into `<home>/model` (the worker's
 `--prefetch`, with what the engine loads besides and AudioSeal's generator and detector, each at
@@ -28,6 +29,7 @@ import hashlib
 import json
 import logging
 import os
+import platform as platform_
 import shutil
 import subprocess
 import sys
@@ -35,6 +37,7 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
+from .. import procs
 from ..synthesis import kitten, qwen3
 from ..synthesis.workers import AUDIOSEAL_REVISION, WORKER, EngineSpec, python_of, worker_env
 from . import uv_steps
@@ -45,6 +48,8 @@ ENGINES: dict[str, EngineSpec] = {s.name: s for s in (qwen3.SPEC, kitten.SPEC)}
 TORCH_INDEX = {
     "linux": "https://download.pytorch.org/whl/cpu",
     "linux-cuda": "https://download.pytorch.org/whl/cu128",
+    "windows": "https://download.pytorch.org/whl/cpu",
+    "windows-cuda": "https://download.pytorch.org/whl/cu128",
 }
 
 Report = Callable[[str, float], None]  # message, fraction done
@@ -67,27 +72,40 @@ def on_mac() -> bool:
     return sys.platform == "darwin"
 
 
-UNSUPPORTED = "Narration voices are not available on Windows yet"
+def on_windows() -> bool:
+    return sys.platform == "win32"
+
+
+UNSUPPORTED = "Narration voices need a 64-bit Intel or AMD processor on Windows"
 
 
 def supported() -> bool:
-    """The engines install here: Linux and the Mac (their pins have no Windows wheels checked
-    yet, docs/plans/2026-12-16-windows.md 11.4)."""
-    return sys.platform != "win32"
+    """The engines install here: Linux, the Mac, and Windows on x64 (their Windows pins are
+    win_amd64 wheels; Windows on Arm has none of them)."""
+    if not on_windows():
+        return True
+    return platform_.machine().lower() in ("amd64", "x86_64")
 
 
 def has_nvidia() -> bool:
     """An NVIDIA driver answers (the backend's first-launch install asks the same way)."""
     try:
-        return subprocess.run(["nvidia-smi", "-L"], capture_output=True, timeout=10).returncode == 0
+        return (
+            subprocess.run(
+                ["nvidia-smi", "-L"], capture_output=True, timeout=10, **procs.no_window_kwargs()
+            ).returncode
+            == 0
+        )
     except (OSError, subprocess.TimeoutExpired):
         return False
 
 
 def platform(spec: EngineSpec) -> str:
+    """Which requirement file: macos, linux[-cuda] or windows[-cuda]."""
     if on_mac():
         return "macos"
-    return "linux-cuda" if spec.cuda and has_nvidia() else "linux"
+    base = "windows" if on_windows() else "linux"
+    return f"{base}-cuda" if spec.cuda and has_nvidia() else base
 
 
 def requirements_hash(spec: EngineSpec, plat: str) -> str:
@@ -228,7 +246,9 @@ async def install(
     index = TORCH_INDEX.get(plat)
     if index:
         what = (
-            "for NVIDIA GPUs (about 3 GB)" if plat == "linux-cuda" else "for the CPU (about 700 MB)"
+            "for NVIDIA GPUs (about 3 GB)"
+            if plat.endswith("-cuda")
+            else "for the CPU (about 700 MB)"
         )
         report(f"Installing PyTorch {what}", 0.05)
         torch_file = root / "torch-requirements.txt"

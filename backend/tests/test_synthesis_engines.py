@@ -46,7 +46,7 @@ for line in sys.stdin:
 """
 
 SPECS = [qwen3.SPEC, kitten.SPEC]
-PLATFORMS = ("linux", "linux-cuda", "macos")
+PLATFORMS = ("linux", "linux-cuda", "macos", "windows", "windows-cuda")
 
 
 @pytest.fixture
@@ -149,14 +149,48 @@ def test_every_platform_is_pinned_with_hashes(spec):
         assert "audioseal==0.2.1" in text and "--hash=sha256:" in tts_install._pin("torch", file)
         engine_pin = "kittenml==0.9.8" if spec.name == "kitten" else "qwen-tts==0.1.1"
         assert engine_pin in text, file.name
-    assert "+cpu" in tts_install._pin("torch", spec.requirements("linux"))
-    assert "+cu128" in tts_install._pin("torch", spec.requirements("linux-cuda"))
+    for base in ("linux", "windows"):
+        assert "+cpu" in tts_install._pin("torch", spec.requirements(base))
+        assert "+cu128" in tts_install._pin("torch", spec.requirements(f"{base}-cuda"))
     with pytest.raises(ValueError):
         tts_install._pin("not-a-package", spec.requirements("linux"))
 
 
+def _versions(file: Path) -> dict[str, str]:
+    return {
+        name: version
+        for name, version in (
+            line.split()[0].split("==")
+            for line in file.read_text().splitlines()
+            if line[:1].isalnum() and "==" in line
+        )
+    }
+
+
+# What only Linux's CUDA torch pulls in (Windows' cu128 wheels carry CUDA themselves).
+LINUX_ONLY = ("nvidia-", "triton", "cuda-")
+
+
+@pytest.mark.parametrize("spec", SPECS, ids=lambda s: s.name)
+@pytest.mark.parametrize("suffix", ["", "-cuda"])
+def test_windows_pins_the_linux_versions(spec, suffix):
+    """scripts/lock-tts.sh locks Windows with the Linux files as constraints: the same packages at
+    the same versions, plus colorama (Windows only), minus what only Linux needs."""
+    linux = _versions(spec.requirements(f"linux{suffix}"))
+    windows = _versions(spec.requirements(f"windows{suffix}"))
+    shared = {n: v for n, v in linux.items() if not n.startswith(LINUX_ONLY)}
+    assert {n: windows.get(n) for n in shared} == shared
+    assert set(windows) - set(linux) == {"colorama"}
+
+
 def test_the_platform_follows_the_machine(monkeypatch):
+    monkeypatch.setattr(tts_install, "on_windows", lambda: True)
     monkeypatch.setattr(tts_install, "on_mac", lambda: False)
+    monkeypatch.setattr(tts_install, "has_nvidia", lambda: True)
+    assert tts_install.platform(qwen3.SPEC) == "windows-cuda"
+    monkeypatch.setattr(tts_install, "has_nvidia", lambda: False)
+    assert tts_install.platform(kitten.SPEC) == "windows"
+    monkeypatch.setattr(tts_install, "on_windows", lambda: False)
     monkeypatch.setattr(tts_install, "has_nvidia", lambda: True)
     assert tts_install.platform(qwen3.SPEC) == "linux-cuda"
     monkeypatch.setattr(tts_install, "has_nvidia", lambda: False)
@@ -255,6 +289,65 @@ def test_which_engine(tmp_path, monkeypatch):
     assert resolve_synthesizer(settings) == "none"  # chosen but not installed
     settings.synthesizer = "none"
     assert resolve_synthesizer(settings) == "none"
+
+
+def test_windows_install_steps(tmp_path, monkeypatch):
+    """Windows: the venv's Scripts\\python.exe; torch alone from PyTorch's index first, as Linux;
+    the worker's download step runs with UTF-8 pipes."""
+    calls = []
+
+    async def run(args, report, done, env):
+        calls.append((args, env))
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr("platform.machine", lambda: "AMD64")
+    monkeypatch.setattr(tts_install, "_run", run)
+    for plat, index in (("windows", "whl/cpu"), ("windows-cuda", "whl/cu128")):
+        calls.clear()
+        asyncio.run(
+            tts_install.install(qwen3.SPEC, tmp_path, lambda m, f: None, True, "uv", "", plat)
+        )
+        python = str(qwen3.SPEC.home(tmp_path) / "venv" / "Scripts" / "python.exe")
+        venv, torch, rest, prefetch = (args for args, _ in calls)
+        assert venv[:2] == ["uv", "venv"]
+        assert "--no-deps" in torch and torch[torch.index("--index-url") + 1].endswith(index)
+        assert torch[torch.index("--python") + 1] == python
+        assert rest[-1] == str(qwen3.SPEC.requirements(plat)) and "--require-hashes" in rest
+        assert prefetch[0] == python and "--prefetch" in prefetch
+        assert calls[-1][1]["PYTHONUTF8"] == "1"
+        stamp = json.loads((qwen3.SPEC.home(tmp_path) / "installed").read_text())
+        assert stamp["platform"] == plat
+
+
+PRIVATE_STDOUT = r"""
+import importlib.util, os, subprocess, sys
+spec = importlib.util.spec_from_file_location("tts_worker", sys.argv[1])
+worker = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(worker)
+answers = worker.private_stdout()
+print("noise from print")
+os.write(1, b"noise on fd 1\n")
+subprocess.run([sys.executable, "-c", "print('noise from a child')"], check=True)
+print('{"ok": true, "text": "é"}', file=answers, flush=True)
+"""
+
+
+def test_the_answers_have_stdout_to_themselves(tmp_path):
+    """tts_worker.private_stdout, for real on this OS (Windows included): only the answers reach
+    stdout, as bare "\\n" lines; what libraries and children print goes to stderr."""
+    import subprocess
+
+    script = tmp_path / "private.py"
+    script.write_text(PRIVATE_STDOUT, encoding="utf-8")
+    done = subprocess.run(
+        [sys.executable, "-I", str(script), str(workers.WORKER)],
+        capture_output=True,
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == '{"ok": true, "text": "\u00e9"}\n'.encode()
+    for noise in (b"noise from print", b"noise on fd 1", b"noise from a child"):
+        assert noise in done.stderr
 
 
 def test_the_worker_script_never_imports_the_backend():

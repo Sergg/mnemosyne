@@ -549,12 +549,17 @@ def _entries(file) -> dict[str, tuple[str, list[str]]]:
     return entries
 
 
-@pytest.mark.parametrize("mac", [False, True])
-def test_every_pin_has_hashes(mac):
+@pytest.mark.parametrize("which", ["linux", "mac", "windows"])
+def test_every_pin_has_hashes(which):
     """The real files: each entry is name==version with at least one sha256 and nothing else."""
     from mnemosyne.services import phonon_install
 
-    file = phonon_install.MAC_REQUIREMENTS if mac else phonon_install.LINUX_REQUIREMENTS
+    file = {
+        "linux": phonon_install.LINUX_REQUIREMENTS,
+        "mac": phonon_install.MAC_REQUIREMENTS,
+        "windows": phonon_install.WINDOWS_REQUIREMENTS,
+    }[which]
+    mac = which == "mac"
     entries = _entries(file)
     assert {"torch", "fermion-research", "transformers", "numpy"} <= set(entries)
     for name, (_, hashes) in entries.items():
@@ -596,15 +601,109 @@ def test_mac_and_linux_pin_the_same_versions():
     assert set(mac) - set(linux) == MLX_EXTRA
 
 
+def test_windows_pins_the_linux_versions_plus_colorama():
+    """Windows: every Linux package at the same version, the CPU torch included (`+cpu` from
+    PyTorch's index, as on Linux); added only colorama, which click and tqdm need there."""
+    from mnemosyne.services import phonon_install
+
+    linux = {n: v for n, (v, _) in _entries(phonon_install.LINUX_REQUIREMENTS).items()}
+    windows = {n: v for n, (v, _) in _entries(phonon_install.WINDOWS_REQUIREMENTS).items()}
+    assert {n: windows.get(n) for n in linux} == linux
+    assert set(windows) - set(linux) == {"colorama"}
+
+
 def test_the_platform_picks_its_pins(monkeypatch):
     from mnemosyne.services import phonon_install
 
+    monkeypatch.setattr(phonon_install, "on_windows", lambda: False)
     monkeypatch.setattr(phonon_install, "on_mac", lambda: True)
     mac_hash = phonon_install.requirements_hash()
     assert phonon_install.requirements() == phonon_install.MAC_REQUIREMENTS
     monkeypatch.setattr(phonon_install, "on_mac", lambda: False)
     assert phonon_install.requirements() == phonon_install.LINUX_REQUIREMENTS
-    assert phonon_install.requirements_hash() != mac_hash  # an install is for its own platform
+    linux_hash = phonon_install.requirements_hash()
+    assert linux_hash != mac_hash  # an install is for its own platform
+    monkeypatch.setattr(phonon_install, "on_windows", lambda: True)
+    assert phonon_install.requirements() == phonon_install.WINDOWS_REQUIREMENTS
+    assert phonon_install.requirements_hash() not in (mac_hash, linux_hash)
+
+
+def test_windows_programs_are_in_scripts(monkeypatch, tmp_path):
+    from mnemosyne.services import phonon_install
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    home = tmp_path / "phonon"
+    assert phonon.managed_program(home) == home / "venv" / "Scripts" / "phonon.exe"
+    assert phonon.venv_program(home / "venv", "python") == home / "venv" / "Scripts" / "python.exe"
+    for machine, ok in (("AMD64", True), ("x86_64", True), ("ARM64", False)):
+        monkeypatch.setattr("platform.machine", lambda m=machine: m)
+        assert phonon_install.supported() is ok, machine
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr("platform.machine", lambda: "aarch64")
+    assert phonon_install.supported() is True  # only Windows asks the processor
+
+
+def test_windows_server_env_is_utf8(monkeypatch, tmp_path):
+    monkeypatch.setattr(phonon, "WINDOWS", True)
+    monkeypatch.delenv("PYTHONUTF8", raising=False)
+    env = phonon.server_env(tmp_path / "phonon")
+    assert env["PYTHONUTF8"] == "1" and env["PYTHONIOENCODING"] == "utf-8"
+
+
+class _FakePopen:
+    """A started `phonon serve` as Popen hands it back, recording how it was started."""
+
+    started: list[dict] = []
+
+    def __init__(self, args, **kwargs):
+        self.args, self.kwargs, self.pid, self._handle = args, kwargs, 4242, 77
+        self.returncode = None
+        _FakePopen.started.append(kwargs)
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout=None):
+        self.returncode = 1
+        return 1
+
+    def kill(self):
+        self.returncode = 1
+
+
+def test_windows_start_and_stop(monkeypatch, tmp_path):
+    """Windows: its own group without a console, put in the job that ends it with the backend,
+    and stopped by ending its whole tree (the Scripts launcher runs python.exe as a child)."""
+    from mnemosyne import procs
+
+    monkeypatch.setattr(phonon, "WINDOWS", True)
+    monkeypatch.setattr(phonon, "LINUX", False)
+    monkeypatch.setattr(phonon, "GUARDED", False)
+    monkeypatch.setattr(procs, "WINDOWS", True)
+    monkeypatch.setattr(phonon.subprocess, "Popen", _FakePopen)
+    jobbed, killed = [], []
+    monkeypatch.setattr(phonon, "_kill_with_backend", lambda proc: jobbed.append(proc.pid) or True)
+    monkeypatch.setattr(procs, "kill_group", killed.append)
+    monkeypatch.setattr(procs, "stop_sync", lambda *a, **k: pytest.fail("not on Windows"))
+    _FakePopen.started.clear()
+    server = phonon.PhononServer("C:/phonon/Scripts/phonon.exe", log_path=tmp_path / "p.log")
+    server._start()
+    kwargs = _FakePopen.started[0]
+    flags = procs.CREATE_NEW_PROCESS_GROUP | procs.CREATE_NO_WINDOW
+    assert kwargs["creationflags"] == flags and kwargs["preexec_fn"] is None
+    assert server._group and jobbed == [4242]
+    server.stop()
+    assert killed == [4242] and not server.running()
+
+
+def test_the_job_object_is_never_tried_off_windows(stub, monkeypatch):
+    """Linux and the Mac have PR_SET_PDEATHSIG / the guard: no job object."""
+    monkeypatch.setattr(
+        phonon, "_kill_with_backend", lambda proc: pytest.fail("a job object off Windows")
+    )
+    server = phonon.PhononServer(stub)
+    server._start()
+    server.stop()
 
 
 def _model_file(data):

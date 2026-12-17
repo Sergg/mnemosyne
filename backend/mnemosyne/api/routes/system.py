@@ -114,7 +114,7 @@ class SystemInfo(ApiModel):
     phonon: bool
     phonon_bytes: int
     phonon_installable: bool
-    phonon_supported: bool  # False on Windows: no Phonon card, no Phonon in the choices
+    phonon_supported: bool  # False on Windows on Arm: no Phonon card, no Phonon in the choices
     # mnemosyne-link with `notes merge` found: a re-summarize keeps hand edits
     # (services/summary_doc.py)
     summary_merge: bool

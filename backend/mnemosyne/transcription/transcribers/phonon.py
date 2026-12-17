@@ -12,8 +12,11 @@ same way as for any remote server.
 One server per (command, threads, engine) is shared by the transcribers that use it; it stops
 when the last one unloads, and dies with the backend: PR_SET_PDEATHSIG on Linux, a guard process
 on the Mac (phonon_guard.py), which has no such thing. Windows has neither and does not reparent
-orphans (the guard could not tell): there it runs in a process group of its own that stop() kills
-whole, and the desktop shell's job object ends it with the app. On the Mac our own install runs
+orphans (the guard could not tell): there it runs in a process group of its own, without a
+console, inside a job object that kills it when the backend's handle to the job closes, which
+happens when the backend exits or dies (`_kill_with_backend`); stop() ends its whole tree, since
+`Scripts\\phonon.exe` is a launcher that runs the venv's python.exe as a child, and it has no stop
+event to listen to (procs.py). On the Mac our own install runs
 Fermion's MLX engine (FERMION_DEVICE=mlx, on the GPU); when a server does not start with it, it is
 started once more with the CPU engine (FERMION_DEVICE=cpu), and that install keeps the CPU engine
 for the life of the backend (`_cpu_fallback`, a `[mnemosyne]` line in phonon.log). A failed or
@@ -84,9 +87,16 @@ INSTALL_HINT = (
 )
 
 
+def venv_program(venv: Path, name: str) -> Path:
+    """A program of a virtual environment: `bin/<name>`, on Windows `Scripts\\<name>.exe`."""
+    if sys.platform == "win32":
+        return venv / "Scripts" / f"{name}.exe"
+    return venv / "bin" / name
+
+
 def managed_program(home: Path) -> Path:
     """`phonon` as Mnemosyne installs it (services/phonon_install.py)."""
-    return home / "venv" / "bin" / "phonon"
+    return venv_program(home / "venv", "phonon")
 
 
 class ModelMismatch(RuntimeError):
@@ -168,9 +178,81 @@ def _free_port() -> int:
 
 MAC = sys.platform == "darwin"
 LINUX = sys.platform == "linux"
+WINDOWS = sys.platform == "win32"
 # macOS has no PR_SET_PDEATHSIG: the server runs under a guard that watches the backend.
 GUARDED = MAC
 GUARD = Path(__file__).with_name("phonon_guard.py")
+
+
+# The job object every server on Windows is put in (`_kill_with_backend`). Never closed: the
+# system closes it when the backend exits, however it exits, and that kills what is inside.
+_job: int | None = None
+_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+_JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
+
+
+def _kill_with_backend(proc: subprocess.Popen) -> bool:
+    """Windows: put `proc` in a job object that ends it (and what it starts later) when the
+    backend goes away, as PR_SET_PDEATHSIG does on Linux. False (logged) when that failed: the
+    server then outlives a crashed backend until stopped by hand."""
+    global _job
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class IoCounters(ctypes.Structure):
+            _fields_ = [(n, ctypes.c_ulonglong) for n in ("r", "w", "o", "rb", "wb", "ob")]
+
+        class BasicLimits(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_longlong),
+                ("PerJobUserTimeLimit", ctypes.c_longlong),
+                ("LimitFlags", wintypes.DWORD),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", wintypes.DWORD),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", wintypes.DWORD),
+                ("SchedulingClass", wintypes.DWORD),
+            ]
+
+        class ExtendedLimits(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", BasicLimits),
+                ("IoInfo", IoCounters),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CreateJobObjectW.restype = wintypes.HANDLE
+        k.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+        k.SetInformationJobObject.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            wintypes.LPVOID,
+            wintypes.DWORD,
+        ]
+        k.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        if _job is None:
+            job = k.CreateJobObjectW(None, None)
+            if not job:
+                raise ctypes.WinError(ctypes.get_last_error())
+            info = ExtendedLimits()
+            info.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if not k.SetInformationJobObject(
+                job, _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, ctypes.byref(info), ctypes.sizeof(info)
+            ):
+                raise ctypes.WinError(ctypes.get_last_error())
+            _job = job
+        if not k.AssignProcessToJobObject(_job, int(proc._handle)):  # type: ignore[attr-defined]
+            raise ctypes.WinError(ctypes.get_last_error())
+        return True
+    except (OSError, AttributeError, ValueError) as e:
+        logger.warning("phonon serve will not end with the backend: %s", e)
+        return False
 
 
 def _die_with_parent() -> None:
@@ -258,6 +340,9 @@ def server_env(home: Path | None, device: str | None = None) -> dict[str, str]:
         env["HF_HUB_CACHE"] = str(home / "hf")
         if (home / "installed").exists():
             env["HF_HUB_OFFLINE"] = "1"
+    if WINDOWS:  # its log is a file: the ANSI code page would fail on the first non-Latin name
+        env.setdefault("PYTHONUTF8", "1")
+        env.setdefault("PYTHONIOENCODING", "utf-8")
     engine = engine_for(home, device)
     if engine:
         env["FERMION_DEVICE"] = engine
@@ -417,6 +502,8 @@ class PhononServer:
             preexec_fn=_die_with_parent if LINUX and not GUARDED else None,
             **(procs.group_kwargs() if self._group else {}),
         )
+        if WINDOWS:
+            _kill_with_backend(self._proc)
 
     async def _wait_healthy(self, timeout: float) -> None:
         deadline = time.monotonic() + timeout
@@ -438,8 +525,19 @@ class PhononServer:
         proc, self._proc = self._proc, None
         if proc is not None and proc.poll() is None:
             logger.info("Stopping phonon serve")
-            # SIGTERM (Windows: TerminateProcess, it has no stop event); after 10 s killed, with
-            # its group when it has one (the guard and the server it runs).
+            if WINDOWS:
+                # No SIGTERM there and phonon has no stop event: end the launcher and the
+                # python.exe it runs together (TerminateProcess on the launcher alone would leave
+                # the server running).
+                procs.kill_group(proc.pid)
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+                return
+            # SIGTERM; after 10 s killed, with its group when it has one (the guard and the
+            # server it runs).
             procs.stop_sync(proc, grace=10, group=self._group)
 
 

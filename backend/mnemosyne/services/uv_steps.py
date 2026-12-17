@@ -14,6 +14,8 @@ import asyncio
 import os
 from collections.abc import Callable
 
+from .. import procs
+
 Report = Callable[[str, float], None]  # message, fraction done
 
 NETWORK_DEFAULTS = {
@@ -54,6 +56,7 @@ async def _once(args: list[str], report: Report, done: float, env: dict[str, str
         stderr=asyncio.subprocess.STDOUT,
         stdin=asyncio.subprocess.DEVNULL,
         env=env,
+        **procs.no_window_kwargs(),  # no console flashing up on Windows
     )
     assert proc.stdout is not None
     tail: list[str] = []

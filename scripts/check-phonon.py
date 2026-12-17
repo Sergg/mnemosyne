@@ -5,14 +5,17 @@ Run from backend/ after `uv sync --locked`:
     uv run --no-sync python ../scripts/check-phonon.py
 
 Does the real install (services/phonon_install.py: real uv, this platform's pins in
-phonon-requirements.txt or phonon-requirements-macos.txt, ~1 GB, the model download) into a
+phonon-requirements.txt, -macos.txt or -windows.txt, ~1 GB, the model download) into a
 temporary data dir whose path has a space in it (the Mac's is under `Application Support`, and
 uv writes other launchers for such paths), transcribes the
 first minute of the bundled sample meeting with PhononTranscriber and asserts that segments with
 word times came back, and that the server refuses a request without its API key (401). On a Mac
 the first transcription must have run Fermion's MLX engine (its "decode backend: mlx" line in
 phonon.log, no fallback to the CPU), and the same cut is then transcribed again with the CPU engine
-forced (`device="cpu"`), printing both timings.
+forced (`device="cpu"`), printing both timings. On Windows the server must run in its own process
+group inside the job object that ends it with the backend, and stopping it must end its whole
+tree (`Scripts\\phonon.exe` is a launcher that runs python.exe as a child); everywhere, no process
+of the server's may outlive the unload.
 0.16.0 shipped an installer that never worked because the tests' stand-in `phonon` accepted any
 arguments; this is the test with the real one. Needs ffmpeg. Never run it on a machine you use.
 """
@@ -27,6 +30,7 @@ from pathlib import Path
 SAMPLE = Path(__file__).resolve().parent.parent / "backend/mnemosyne/samples/sample-meeting.ogg"
 CUT_SECONDS = 60
 MAC = sys.platform == "darwin"
+WINDOWS = sys.platform == "win32"
 
 
 def fail(message: str) -> int:
@@ -56,6 +60,22 @@ def ran_engine(transcriber, log: Path, mark: int, engine: str) -> str | None:
             f'phonon.log has no "decode backend: {engine}" line from this start:\n{written[-2000:]}'
         )
     return None
+
+
+def server_tree(server) -> list:
+    """The server's process and everything under it (psutil.Process objects)."""
+    import psutil
+
+    proc = psutil.Process(server._proc.pid)
+    return [proc, *proc.children(recursive=True)]
+
+
+def outlived(tree: list, wait: float = 15.0) -> list[str]:
+    """Which of `tree` are still running `wait` seconds after the unload."""
+    import psutil
+
+    _, alive = psutil.wait_procs(tree, timeout=wait)
+    return [f"{p.pid} {p.name()}" for p in alive if p.is_running()]
 
 
 async def warm(transcriber, sample: Path) -> float:
@@ -153,6 +173,10 @@ async def check(data_dir: Path, sample: Path) -> int:
             return fail("the server is not running after the transcription")
         if sys.platform == "darwin" and not server._group:
             return fail("on a Mac the server must run under its guard (phonon_guard.py)")
+        if WINDOWS and not (server._group and phonon._job is not None):
+            return fail("on Windows the server must run in its own group, in the job object")
+        tree = server_tree(server)
+        print(f"server processes: {len(tree)}", flush=True)
         async with httpx.AsyncClient(timeout=30) as client:
             url = f"{server.url}/v1/audio/transcriptions"
             for label, headers in (
@@ -167,6 +191,8 @@ async def check(data_dir: Path, sample: Path) -> int:
                 print(f"request {label}: 401", flush=True)
     finally:
         await transcriber.unload()
+    if left := outlived(tree):
+        return fail(f"server processes still running after the unload: {left}")
     if MAC and await cpu_check(data_dir, sample, (took, mlx_warm)):
         return 1
     print("phonon OK")
