@@ -35,6 +35,8 @@ class VideoStore {
   /** The kind chosen for the next recording made by hand, and on a Mac its display. */
   choice = $state<VideoKind>('off');
   displayId = $state<string | null>(null);
+  /** Windows: the window chosen for a `window` recording (its HWND); null = the remembered or topmost one. */
+  windowId = $state<string | null>(null);
   #chosen = false;
   #doctorRun: Promise<void> | null = null;
 
@@ -129,8 +131,15 @@ class VideoStore {
       kind,
       auto: false,
       remember: this.rememberSource,
-      ...(this.displayId && kind === 'monitor' ? { source_id: this.displayId } : {})
+      ...(this.displayId && kind === 'monitor' ? { source_id: this.displayId } : {}),
+      ...(this.windowId && kind === 'window' ? { source_id: this.windowId } : {})
     };
+  }
+
+  /** Ask again which windows are open (Windows lists them; they come and go). */
+  async reloadSources() {
+    this.sources = await api.getVideoSources().catch(() => this.sources);
+    if (this.windowId && !this.sources?.windows.some((w) => w.id === this.windowId)) this.windowId = null;
   }
 
   /** Follow a recording's video (its start answer, or the active list after a reconnect). */

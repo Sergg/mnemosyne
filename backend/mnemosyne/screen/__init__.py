@@ -4,6 +4,7 @@
     python -m mnemosyne.screen pick   --kind window|monitor|all [--restore <token>]
     python -m mnemosyne.screen record --kind ... [--restore <token>] [--display <id>...]
             --fps 10 --max-width 1920 --encoder auto --quality balanced [--cursor]
+            [--window <hwnd> | --window-exe <exe> [--window-title <t>] [--any-window]]
             --log <file> <out.mp4>
     python -m mnemosyne.screen doctor
     python -m mnemosyne.screen record --fake bars ... <out.mp4>
@@ -19,7 +20,8 @@ person cancelled the choice.
 How it records: a SOURCE process writes raw I420 frames of a fixed size to a pipe (Linux:
 gst-launch-1.0 with pipewiresrc on the fd of an xdg-desktop-portal ScreenCast session held by
 this process; a Mac: ffmpeg's avfoundation; Windows: ffmpeg's ddagrab, Desktop Duplication,
-monitors only; --fake: ffmpeg's testsrc2), this process paces them to a constant frame rate (the
+for monitors and gfxcapture, Windows.Graphics.Capture, for one window (win_windows.py);
+--fake: ffmpeg's testsrc2), this process paces them to a constant frame rate (the
 newest frame at each tick, so the video's length is wall time and it stays in step with the audio)
 and feeds an ENCODER (ffmpeg: nvenc, vaapi, Quick Sync, AMF, x264 or VideoToolbox). Never imports
 anything heavier than jeepney.

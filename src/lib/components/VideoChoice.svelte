@@ -15,6 +15,7 @@
 
 	const doctor = $derived(videoState.doctor);
 	const displays = $derived(videoState.sources?.displays ?? []);
+	const windows = $derived(videoState.sources?.windows ?? []);
 	const options: VideoKind[] = ['off', ...VIDEO_KINDS];
 </script>
 
@@ -47,6 +48,21 @@
 				<option value="">Main display</option>
 				{#each displays as d (d.id)}
 					<option value={d.id}>{d.name || `Display ${d.id}`}</option>
+				{/each}
+			</select>
+		{/if}
+		{#if videoState.choice === 'window' && windows.length}
+			<select
+				value={videoState.windowId ?? ''}
+				onfocus={() => void videoState.reloadSources()}
+				onchange={(e) => (videoState.windowId = (e.currentTarget as HTMLSelectElement).value || null)}
+				disabled={disabled || audioState.isRecording}
+				aria-label="Which window"
+				class="max-w-64 bg-gray-800 border border-gray-700 rounded px-1.5 py-1 text-xs text-gray-300"
+			>
+				<option value="">The remembered or frontmost window</option>
+				{#each windows as w (w.id)}
+					<option value={w.id}>{w.name || `Window ${w.id}`}</option>
 				{/each}
 			</select>
 		{/if}

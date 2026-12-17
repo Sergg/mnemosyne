@@ -29,6 +29,7 @@ from .media import (
     x11_source,
 )
 from .record import Events, Recorder, close_fd
+from .win_windows import choose, gfxcapture_source, has_gfxcapture, list_windows, window_frame
 
 DEFAULT_WIDTH = {"window": 1920, "monitor": 1920, "all": 3840}
 
@@ -64,12 +65,16 @@ def doctor() -> dict:
     if not out["ffmpeg"]:
         out["missing"].append("ffmpeg")
     if sys.platform in ("darwin", "win32"):
-        # No single window: a Mac's avfoundation has none; Windows would need
-        # Windows.Graphics.Capture (gdigrab misses hardware-accelerated windows).
+        # A Mac's avfoundation has no single window. Windows records one with ffmpeg's
+        # gfxcapture (Windows.Graphics.Capture, FFmpeg 8.1+; gdigrab misses hardware-accelerated
+        # windows), when this ffmpeg has it.
         out["kinds"] = ["monitor", "all_monitors"] if out["ffmpeg"] else []
         out["playback_h264"] = True  # WebKit on a Mac, WebView2 on Windows
-        if sys.platform == "win32":
-            out["window_unavailable"] = "Recording one window is not available on Windows"
+        if sys.platform == "win32" and out["ffmpeg"]:
+            if has_gfxcapture():
+                out["kinds"] = ["window", *out["kinds"]]
+            else:
+                out["window_unavailable"] = "This ffmpeg cannot record one window (no gfxcapture)"
         return out
     from .portal import MONITOR, WINDOW, info
 
@@ -120,15 +125,13 @@ def _portal_streams(args, portal) -> tuple[list, str]:
 
 def cmd_pick(args) -> int:
     if sys.platform == "win32":
-        found = windows_screens() if args.kind != "window" else []
-        _print(
-            {
-                "kind": args.kind,
-                "streams": [{"display_id": s.index, "name": s.name} for s in found],
-                "restore_token": "",
-            }
-        )
-        return EXIT_OK if found else EXIT_UNSUPPORTED
+        # No system dialog: the list to choose from (windows by HWND, displays by index).
+        if args.kind == "window":
+            streams = [w.as_json() for w in list_windows()]
+        else:
+            streams = [{"display_id": s.index, "name": s.name} for s in windows_screens()]
+        _print({"kind": args.kind, "streams": streams, "restore_token": ""})
+        return EXIT_OK if streams else EXIT_UNSUPPORTED
     if sys.platform == "darwin":
         screens = mac_screens()
         _print(
@@ -168,13 +171,50 @@ def _label(kind: str, streams: list) -> str:
     return name or "Screen"
 
 
+def _record_window_windows(args, events: Events, max_width: int, fps: int):
+    """One window on Windows with gfxcapture: the HWND chosen from `pick --list`
+    (`--window`), else the remembered executable and title found again (`--window-exe`,
+    `--window-title`), else (or with `--any-window` when those are gone) the topmost window
+    that is not Mnemosyne's."""
+    if not has_gfxcapture():
+        events.emit(
+            "error",
+            why="unsupported",
+            message="This ffmpeg cannot record one window (no gfxcapture)",
+        )
+        return EXIT_UNSUPPORTED
+    hwnd = int(args.window) if str(args.window).isdigit() else 0
+    exe, title = getattr(args, "window_exe", ""), getattr(args, "window_title", "")
+    windows = list_windows()
+    window = choose(
+        windows,
+        hwnd=hwnd,
+        exe=exe,
+        title=title,
+        any_window=getattr(args, "any_window", False),
+    )
+    if window is None:
+        if hwnd:
+            events.emit("error", why="window_closed", message="The chosen window is not open")
+        elif exe:
+            events.emit("error", why="not_remembered", message=f"No window of {exe} is open")
+        else:
+            events.emit("error", why="unsupported", message="No window to record")
+        return EXIT_UNSUPPORTED
+    w, h = window_frame(window, max_width)
+    source = gfxcapture_source(window.hwnd, w, h, fps, args.cursor)
+    extra = {
+        "label": window.title[:120] or window.exe or "A window",
+        "window": {"exe": window.exe, "title": window.title},
+        "restore_token": "",
+    }
+    return source, w, h, extra
+
+
 def _record_windows(args, events: Events, max_width: int, fps: int):
     """(source command, width, height, started extra) for Windows, or an exit code."""
     if args.kind == "window":
-        events.emit(
-            "error", why="unsupported", message="Recording one window is not available on Windows"
-        )
-        return EXIT_UNSUPPORTED
+        return _record_window_windows(args, events, max_width, fps)
     screens = windows_screens()
     wanted = {int(d) for d in args.display if str(d).isdigit()}
     chosen = [s for s in screens if not wanted or s.index in wanted] or (screens if wanted else [])
@@ -347,7 +387,10 @@ def main(argv: list[str] | None = None) -> int:
     rec = sub.add_parser("record")
     common(rec)
     rec.add_argument("--display", action="append", default=[])
-    rec.add_argument("--window", default="")
+    rec.add_argument("--window", default="")  # Windows: the HWND from `pick --list`
+    rec.add_argument("--window-exe", default="")  # Windows: a remembered window's executable
+    rec.add_argument("--window-title", default="")  # ... and its title then
+    rec.add_argument("--any-window", action="store_true")  # ... or any window when it is gone
     rec.add_argument("--fps", type=int, default=10)
     rec.add_argument("--max-width", type=int, default=0)
     rec.add_argument(

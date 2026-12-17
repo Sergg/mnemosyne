@@ -50,6 +50,7 @@ class VideoDisplay(ApiModel):
 class VideoSources(ApiModel):
     portal: bool  # Linux: the system's dialog chooses
     displays: list[VideoDisplay] = []  # a Mac, Windows: the screens to choose from
+    windows: list[VideoDisplay] = []  # Windows: the open windows (id = HWND), topmost first
 
 
 class RememberedSource(ApiModel):
@@ -74,9 +75,9 @@ async def sources(ctx: AppContext = Depends(get_ctx)):
     if sys.platform not in ("darwin", "win32"):
         return VideoSources(portal=True)
 
-    def listed() -> list[VideoDisplay]:
+    def listed(kind: str) -> list[VideoDisplay]:
         out = subprocess.run(
-            [*video_mod.recorder_base(), "pick", "--list"],
+            [*video_mod.recorder_base(), "pick", "--list", *(["--kind", kind] if kind else [])],
             capture_output=True,
             text=True,
             timeout=30,
@@ -84,14 +85,24 @@ async def sources(ctx: AppContext = Depends(get_ctx)):
         )
         data = json.loads(out.stdout.strip().splitlines()[-1])
         return [
-            VideoDisplay(id=str(s.get("display_id")), name=s.get("name", ""))
+            VideoDisplay(
+                id=str(s.get("display_id")),
+                name=s.get("name", "") + (f" ({s['exe']})" if kind and s.get("exe") else ""),
+            )
             for s in data.get("streams", [])
         ]
 
     try:
-        return VideoSources(portal=False, displays=await asyncio.to_thread(listed))
+        displays = await asyncio.to_thread(listed, "")
     except Exception:
         return VideoSources(portal=False)
+    windows: list[VideoDisplay] = []
+    if sys.platform == "win32":
+        try:
+            windows = await asyncio.to_thread(listed, "window")
+        except Exception:
+            pass
+    return VideoSources(portal=False, displays=displays, windows=windows)
 
 
 @router.get(

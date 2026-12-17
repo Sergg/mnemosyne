@@ -109,7 +109,9 @@ class VideoProcess:
 
 class Remembered:
     """<data_dir>/video_sources.json: per kind the portal's restore token (single use: each
-    start gives the next one), or a Mac's displays, and what it was called."""
+    start gives the next one), or a Mac's or Windows' displays, or a Windows window (`window`:
+    its executable and title, found again by them: an HWND does not outlive its window), and
+    what it was called."""
 
     def __init__(self, path: Path):
         self.path = path
@@ -142,7 +144,11 @@ class Remembered:
 
 
 def has_source(entry: dict | None) -> bool:
-    return bool(entry) and bool(entry.get("restore_token") or entry.get("displays"))
+    return bool(entry) and bool(
+        entry.get("restore_token")
+        or entry.get("displays")
+        or (entry.get("window") or {}).get("exe")
+    )
 
 
 # ---- the recorder process ----------------------------------------------------------------
@@ -166,7 +172,10 @@ def recorder_command(
     restore_token: str = "",
     displays: list[str] | None = None,
     log: Path | None = None,
+    window: dict | None = None,
 ) -> list[str]:
+    """`window` (Windows, kind window): `hwnd` (a choice from the list), else `exe` + `title`
+    (a remembered window) and `any` (record the topmost window when that one is not open)."""
     cmd = [
         *recorder_base(),
         "record",
@@ -186,6 +195,15 @@ def recorder_command(
         cmd += ["--restore", restore_token]
     for d in displays or []:
         cmd += ["--display", str(d)]
+    if window:
+        if str(window.get("hwnd", "")).isdigit():
+            cmd += ["--window", str(window["hwnd"])]
+        elif window.get("exe"):
+            cmd += ["--window-exe", str(window["exe"])]
+            if window.get("title"):
+                cmd += ["--window-title", str(window["title"])]
+        if window.get("any"):
+            cmd.append("--any-window")
     if log is not None:
         cmd += ["--log", str(log)]
     if fake_wanted():
@@ -330,6 +348,11 @@ def _remember(ctx, recording: RecordingSession, vp: VideoProcess, ev: dict) -> N
         entry["restore_token"] = ev["restore_token"]
     if ev.get("displays"):
         entry["displays"] = [str(d) for d in ev["displays"]]
+    if isinstance(ev.get("window"), dict) and ev["window"].get("exe"):
+        entry["window"] = {
+            "exe": str(ev["window"]["exe"]),
+            "title": str(ev["window"].get("title", "")),
+        }
     recording.video_token = ev.get("restore_token", "") or recording.video_token
     if want and has_source(entry):
         try:
@@ -408,8 +431,16 @@ async def start_video(
     remembered = ctx.video_sources.get(request.kind) if not fresh else None
     token = "" if fresh else (recording.video_token or "")
     displays: list[str] = []
+    # Windows records one window by its HWND (`source_id` from the list) or finds a remembered
+    # one again by executable and title; a person's own start falls back to the topmost window
+    # when that one is not open, an automatic start does not (as without a remembered source).
+    window: dict | None = None
+    one_window = sys.platform == "win32" and request.kind == "window"
     if request.source_id:
-        displays = [request.source_id]
+        if one_window:
+            window = {"hwnd": request.source_id}
+        else:
+            displays = [request.source_id]
     elif remembered and (request.auto or recording.video_remember is not False):
         use = recording.video_remember
         if use is None:
@@ -418,13 +449,15 @@ async def start_video(
             token = token or remembered.get("restore_token", "")
             displays = remembered.get("displays", []) or []
             vp.label = remembered.get("label", "")
-    if request.auto and not fake_wanted() and not (token or displays):
+            if one_window and (remembered.get("window") or {}).get("exe"):
+                window = {**remembered["window"], "any": not request.auto}
+    if request.auto and not fake_wanted() and not (token or displays or window):
         if sys.platform in ("darwin", "win32") and request.kind != "window":
             pass  # a Mac and Windows record the main display without asking
         else:
             return fail("not_remembered")
     log = recording.output_dir / f"{recording.session_id}_video_{seg}.log"
-    cmd = recorder_command(request.kind, vp.path, ctx.settings, token, displays, log)
+    cmd = recorder_command(request.kind, vp.path, ctx.settings, token, displays, log, window)
     try:
         vp.process = await asyncio.create_subprocess_exec(
             *cmd,
